@@ -7,6 +7,7 @@
 -------------------------------------------------------------------------------
     Copyright (C) 2011-2018 OpenFOAM Foundation
     Copyright (C) 2015-2023 OpenCFD Ltd.
+    Copyright (C) 2026 Keysight Technologies
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -229,7 +230,8 @@ void Foam::fvMeshDistribute::printMeshInfo(const polyMesh& mesh)
         << "    bb           :" << boundBox(mesh.points(), false) << nl
         << "    internalFaces:" << mesh.nInternalFaces() << nl
         << "    faces        :" << mesh.nFaces() << nl
-        << "    cells        :" << mesh.nCells() << nl;
+        << "    cells        :" << mesh.nCells() << nl
+        << "    moving       :" << mesh.moving() << nl;
 
     Pout<< "Patches:" << endl;
     for (const polyPatch& pp : mesh.boundaryMesh())
@@ -625,13 +627,22 @@ Foam::autoPtr<Foam::mapPolyMesh> Foam::fvMeshDistribute::repatch
     // TBD: temporarily unset mesh moving to avoid problems in meshflux
     //      mapping. To be investigated.
     const bool oldMoving = mesh_.moving(false);
+    const bool oldTopoChanging = mesh_.topoChanging(false);
     autoPtr<mapPolyMesh> mapPtr = meshMod.changeMesh(mesh_, false, true);
     mesh_.moving(oldMoving);
+    // changeMesh() re-sets topoChanging(true) internally. Keep it suppressed
+    // across the following updateMesh() as well. Mesh redistribution is an
+    // internal operation, not a solver-visible topology change: keeping
+    // topoChanging false during changeMesh's resetPrimitives and updateMesh
+    // avoids triggering the cyclicAMI face-creation machinery on a
+    // not-yet-evaluated AMI, which would access empty centroids and crash.
+    mesh_.topoChanging(false);
     mapPolyMesh& map = *mapPtr;
 
 
     // Update fields. No inflation, parallel sync.
     mesh_.updateMesh(map);
+    mesh_.topoChanging(oldTopoChanging);
 
     // Map patch fields using stored boundary fields. Note: assumes order
     // of fields has not changed in object registry!
@@ -758,12 +769,21 @@ Foam::autoPtr<Foam::mapPolyMesh> Foam::fvMeshDistribute::mergeSharedPoints
     // TBD: temporarily unset mesh moving to avoid problems in meshflux
     //      mapping. To be investigated.
     const bool oldMoving = mesh_.moving(false);
+    const bool oldTopoChanging = mesh_.topoChanging(false);
     autoPtr<mapPolyMesh> mapPtr = meshMod.changeMesh(mesh_, false, true);
     mesh_.moving(oldMoving);
+    // changeMesh() re-sets topoChanging(true) internally. Keep it suppressed
+    // across the following updateMesh() as well. Mesh redistribution is an
+    // internal operation, not a solver-visible topology change: keeping
+    // topoChanging false during changeMesh's resetPrimitives and updateMesh
+    // avoids triggering the cyclicAMI face-creation machinery on a
+    // not-yet-evaluated AMI, which would access empty centroids and crash.
+    mesh_.topoChanging(false);
     mapPolyMesh& map = *mapPtr;
 
     // Update fields. No inflation, parallel sync.
     mesh_.updateMesh(map);
+    mesh_.topoChanging(oldTopoChanging);
 
     // Adapt constructMaps for merged points.
     forAll(constructPointMap, proci)
@@ -1399,11 +1419,20 @@ Foam::autoPtr<Foam::mapPolyMesh> Foam::fvMeshDistribute::doRemoveCells
     // TBD: temporarily unset mesh moving to avoid problems in meshflux
     //      mapping. To be investigated.
     const bool oldMoving = mesh_.moving(false);
+    const bool oldTopoChanging = mesh_.topoChanging(false);
     autoPtr<mapPolyMesh> map = meshMod.changeMesh(mesh_, false, false);
     mesh_.moving(oldMoving);
+    // changeMesh() re-sets topoChanging(true) internally. Keep it suppressed
+    // across the following updateMesh() as well. Mesh redistribution is an
+    // internal operation, not a solver-visible topology change: keeping
+    // topoChanging false during changeMesh's resetPrimitives and updateMesh
+    // avoids triggering the cyclicAMI face-creation machinery on a
+    // not-yet-evaluated AMI, which would access empty centroids and crash.
+    mesh_.topoChanging(false);
 
     // Update fields
     mesh_.updateMesh(map());
+    mesh_.topoChanging(oldTopoChanging);
 
 
     // Any exposed faces in a surfaceField will not be mapped. Map the value
@@ -1715,8 +1744,13 @@ void Foam::fvMeshDistribute::sendMesh
         << sourceProc
         << sourcePatch
         << sourceNewNbrProc
-        << sourcePointMaster;
+        << sourcePointMaster
+        << mesh.moving();
 
+    if (mesh.moving())
+    {
+        toDomain << mesh.oldPoints();
+    }
 
     if (debug)
     {
@@ -1754,12 +1788,22 @@ Foam::autoPtr<Foam::fvMesh> Foam::fvMeshDistribute::receiveMesh
     CompactListList<bool> zoneFaceFlip(fromNbr);
     CompactListList<label> zoneCells(fromNbr);
 
+    bool domainMoving = false;
+
     fromNbr
         >> domainSourceFace
         >> domainSourceProc
         >> domainSourcePatch
         >> domainSourceNewNbrProc
-        >> domainSourcePointMaster;
+        >> domainSourcePointMaster
+        >> domainMoving;
+
+    pointField domainOldPoints;
+    if (domainMoving)
+    {
+        fromNbr >> domainOldPoints;
+    }
+
 
     // Construct fvMesh
     auto domainMeshPtr = autoPtr<fvMesh>::New
@@ -1836,6 +1880,13 @@ Foam::autoPtr<Foam::fvMesh> Foam::fvMeshDistribute::receiveMesh
         );
     }
     domainMesh.addZones(pZonePtrs, fZonePtrs, cZonePtrs);
+
+    if (domainMoving)
+    {
+        domainMesh.moving(true);
+        const_cast<pointField&>(domainMesh.oldPoints()) =
+            std::move(domainOldPoints);
+    }
 
     return domainMeshPtr;
 }
@@ -2014,18 +2065,8 @@ Foam::autoPtr<Foam::mapDistributePolyMesh> Foam::fvMeshDistribute::distribute
     );
 
 
-    // Remove meshPhi. Since this would otherwise disappear anyway
-    // during topo changes and we have to guarantee that all the fields
-    // can be sent.
+    // Keep meshPhi, oldPoints. Not tested rigourously.
 
-    // NOTE: could/should use (isMeshUpdate = true) for mesh_.clearOut()
-    // but the bottom level will do a clearGeom() and that doesn't seem
-    // to work particularly well with isMeshUpdate at all.
-    // re-visit if needed...
-
-    mesh_.clearOut();
-
-    mesh_.resetMotion();
 
     // Get data to send. Make sure is synchronised
 
@@ -2189,6 +2230,19 @@ Foam::autoPtr<Foam::mapDistributePolyMesh> Foam::fvMeshDistribute::distribute
                 oldInternalPatchi,  // oldInternalFaces patch
                 false               // no parallel sync
             );
+
+            const bool meshMoving = mesh_.moving();
+            const bool submeshMoving = subsetter.subMesh().moving();
+            if (meshMoving != submeshMoving)
+            {
+                FatalErrorInFunction
+                    << "Mesh moving state of submesh should be same "
+                    << "as original mesh" << nl
+                    << "Original mesh moving:" << meshMoving
+                    << "Submesh moving:" << submeshMoving
+                    << abort(FatalError);
+            }
+
 
             subCellMap[recvProc] = subsetter.cellMap();
             subFaceMap[recvProc] = subsetter.faceFlipMap();
