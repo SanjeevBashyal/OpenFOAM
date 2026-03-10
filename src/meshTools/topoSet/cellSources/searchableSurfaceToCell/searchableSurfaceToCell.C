@@ -6,6 +6,7 @@
      \\/     M anipulation  |
 -------------------------------------------------------------------------------
     Copyright (C) 2018-2022 OpenCFD Ltd.
+    Copyright (C) 2026 Keysight Technologies
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -91,6 +92,32 @@ static inline word getSurfaceName
     return surfaceName;
 }
 
+static inline bool isTriSurfaceType(const word& surfaceType)
+{
+    return
+    (
+        surfaceType == "triSurfaceMesh"
+     || surfaceType == "closedTriSurfaceMesh"
+     || surfaceType == "distributedTriSurfaceMesh"
+     || surfaceType == "smoothTriSurfaceMesh"
+     || surfaceType == "subTriSurfaceMesh"
+    );
+}
+
+static inline word surfaceName
+(
+    const word& surfaceType,
+    const word& surfaceName
+)
+{
+    if (isTriSurfaceType(surfaceType))
+    {
+        return word(" '" + surfaceName + "'");
+    }
+
+    return word::null;
+}
+
 } // End namespace Foam
 
 
@@ -157,9 +184,11 @@ Foam::searchableSurfaceToCell::searchableSurfaceToCell
     if (surf_ && !surf_->hasVolumeType())
     {
         WarningInFunction
-            << nl << "The surface " << surf_->name() << " (type: "
-            << surf_->type() << ") appears to be unclosed ... ignoring"
-            << nl << endl;
+            << nl << "The searchableSurface "
+            << surfaceName(surf_->type(), surf_->name())
+            << " (type: " << surf_->type() << ")"
+            << " appears to be unclosed ... ignoring" << nl
+            << endl;
 
         surf_.clear();
     }
@@ -198,9 +227,9 @@ void Foam::searchableSurfaceToCell::applyToSet
     {
         if (verbose_)
         {
-            Info<< "    Adding cells enclosed by surface '"
-                << surf_->name() << "' (type: " << surf_->type() << ") ..."
-                << endl;
+            Info<< "    Adding cells enclosed by searchableSurface"
+                << surfaceName(surf_->type(), surf_->name())
+                << " (type: " << surf_->type() << ") ..." << endl;
         }
 
         combine(set, true);
@@ -209,9 +238,9 @@ void Foam::searchableSurfaceToCell::applyToSet
     {
         if (verbose_)
         {
-            Info<< "    Removing cells enclosed by surface '"
-                << surf_->name() << "' (type: " << surf_->type() << ") ..."
-                << endl;
+            Info<< "    Removing cells enclosed by searchableSurface"
+                << surfaceName(surf_->type(), surf_->name())
+                << " (type: " << surf_->type() << ") ..." << endl;
         }
 
         combine(set, false);

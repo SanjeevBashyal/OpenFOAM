@@ -7,6 +7,7 @@
 -------------------------------------------------------------------------------
     Copyright (C) 2012-2017 OpenFOAM Foundation
     Copyright (C) 2018-2022 OpenCFD Ltd.
+    Copyright (C) 2026 Keysight Technologies
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -95,6 +96,32 @@ static inline word getSurfaceName
             {{"name", 1806}},
             defaultName
         );
+}
+
+static inline bool isTriSurfaceType(const word& surfaceType)
+{
+    return
+    (
+        surfaceType == "triSurfaceMesh"
+     || surfaceType == "closedTriSurfaceMesh"
+     || surfaceType == "distributedTriSurfaceMesh"
+     || surfaceType == "smoothTriSurfaceMesh"
+     || surfaceType == "subTriSurfaceMesh"
+    );
+}
+
+static inline word surfaceName
+(
+    const word& surfaceType,
+    const word& surfaceName
+)
+{
+    if (isTriSurfaceType(surfaceType))
+    {
+        return word(" '" + surfaceName + "'");
+    }
+
+    return word::null;
 }
 
 } // End namespace Foam
@@ -223,8 +250,9 @@ void Foam::searchableSurfaceToFaceZone::applyToSet
         {
             if (verbose_)
             {
-                Info<< "    Adding all faces from surface "
-                    << surfacePtr_().name() << " ..." << endl;
+                Info<< "    Adding all faces from searchableSurface"
+                    << surfaceName(surfacePtr_->type(), surfacePtr_->name())
+                    << " (type: " << surfacePtr_->type() << ") ..." << endl;
             }
 
             DynamicList<label> newAddressing(fzSet.addressing());
@@ -248,8 +276,9 @@ void Foam::searchableSurfaceToFaceZone::applyToSet
         {
             if (verbose_)
             {
-                Info<< "    Removing all faces from surface "
-                    << surfacePtr_().name() << " ..." << endl;
+                Info<< "    Removing all faces from searchableSurface"
+                    << surfaceName(surfacePtr_->type(), surfacePtr_->name())
+                    << " (type: " << surfacePtr_->type() << ") ..." << endl;
             }
 
             // Start off empty
