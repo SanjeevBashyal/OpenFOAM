@@ -115,7 +115,7 @@ static inline word surfaceName
         return word(" '" + surfaceName + "'");
     }
 
-    return word::null;
+    return word();
 }
 
 } // End namespace Foam
