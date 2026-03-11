@@ -118,7 +118,7 @@ static inline word surfaceName
 {
     if (isTriSurfaceType(surfaceType))
     {
-        return word(" '" + surfaceName + "'");
+        return word(" '" + surfaceName + "'", false);  // no strip
     }
 
     return word();
