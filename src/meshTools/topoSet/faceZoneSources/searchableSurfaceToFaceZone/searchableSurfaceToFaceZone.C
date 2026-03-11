@@ -250,7 +250,7 @@ void Foam::searchableSurfaceToFaceZone::applyToSet
         {
             if (verbose_)
             {
-                Info<< "    Adding all faces from searchableSurface"
+                Info<< "    Adding all faces from surface"
                     << surfaceName(surfacePtr_->type(), surfacePtr_->name())
                     << " (type: " << surfacePtr_->type() << ") ..." << endl;
             }
@@ -276,7 +276,7 @@ void Foam::searchableSurfaceToFaceZone::applyToSet
         {
             if (verbose_)
             {
-                Info<< "    Removing all faces from searchableSurface"
+                Info<< "    Removing all faces from surface"
                     << surfaceName(surfacePtr_->type(), surfacePtr_->name())
                     << " (type: " << surfacePtr_->type() << ") ..." << endl;
             }

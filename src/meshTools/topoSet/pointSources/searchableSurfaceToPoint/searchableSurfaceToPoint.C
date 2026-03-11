@@ -182,8 +182,7 @@ Foam::searchableSurfaceToPoint::searchableSurfaceToPoint
     if (surf_ && !surf_->hasVolumeType())
     {
         WarningInFunction
-            << nl << "The searchableSurface "
-            << surfaceName(surf_->type(), surf_->name())
+            << nl << "The surface " << surfaceName(surf_->type(), surf_->name())
             << " (type: " << surf_->type() << ")"
             << " appears to be unclosed ... ignoring" << nl
             << endl;
@@ -225,7 +224,7 @@ void Foam::searchableSurfaceToPoint::applyToSet
     {
         if (verbose_)
         {
-            Info<< "    Adding points enclosed by searchableSurface"
+            Info<< "    Adding points enclosed by surface"
                 << surfaceName(surf_->type(), surf_->name())
                 << " (type: " << surf_->type() << ") ..." << endl;
         }
@@ -236,7 +235,7 @@ void Foam::searchableSurfaceToPoint::applyToSet
     {
         if (verbose_)
         {
-            Info<< "    Removing points enclosed by searchableSurface"
+            Info<< "    Removing points enclosed by surface"
                 << surfaceName(surf_->type(), surf_->name())
                 << " (type: " << surf_->type() << ") ..." << endl;
         }
