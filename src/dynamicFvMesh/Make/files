@@ -1,5 +1,7 @@
 dynamicFvMesh/dynamicFvMesh.C
 dynamicFvMesh/dynamicFvMeshNew.C
+dynamicFvMesh/dynamicLoadBalancingHook/dynamicLoadBalancingHook.C
+dynamicFvMesh/dynamicLoadBalancingHook/dynamicLoadBalancingHookNew.C
 staticFvMesh/staticFvMesh.C
 dynamicMotionSolverFvMesh/dynamicMotionSolverFvMesh.C
 dynamicMultiMotionSolverFvMesh/dynamicMultiMotionSolverFvMesh.C

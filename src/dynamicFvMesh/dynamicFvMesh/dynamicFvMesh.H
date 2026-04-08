@@ -7,6 +7,7 @@
 -------------------------------------------------------------------------------
     Copyright (C) 2011-2017 OpenFOAM Foundation
     Copyright (C) 2018-2020 OpenCFD Ltd.
+    Copyright (C) 2026 Keysight Technologies
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -57,6 +58,9 @@ SourceFiles
 namespace Foam
 {
 
+// Forward Declarations
+class dynamicLoadBalancingHook;
+
 /*---------------------------------------------------------------------------*\
                         Class dynamicFvMesh Declaration
 \*---------------------------------------------------------------------------*/
@@ -70,11 +74,23 @@ class dynamicFvMesh
         //- Optional update control
         timeControl timeControl_;
 
+        //- Optional dynamic-load-balancing hook
+        std::unique_ptr<dynamicLoadBalancingHook> dynamicLoadBalancingHookPtr_;
+
+        //- Flag to decide if the optional hook is selected for this mesh
+        bool dynamicLoadBalancingHookInitialised_;
+
 
     // Private Member Functions
 
         //- Read the updateControl/updateInterval from dynamicMeshDict
         void readDict();
+
+        //- Read/select optional dynamic-load-balancing hook once
+        void readDynamicLoadBalancingHook();
+
+        //- Execute optional dynamic-load-balancing hook
+        bool executeDynamicLoadBalancingHook();
 
         //- No copy construct
         dynamicFvMesh(const dynamicFvMesh&) = delete;
@@ -165,7 +181,7 @@ public:
 
 
     //- Destructor
-    virtual ~dynamicFvMesh() = default;
+    virtual ~dynamicFvMesh();
 
 
     // Member Functions
