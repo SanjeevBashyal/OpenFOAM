@@ -7,6 +7,7 @@
 -------------------------------------------------------------------------------
     Copyright (C) 2011-2017 OpenFOAM Foundation
     Copyright (C) 2015-2017 OpenCFD Ltd.
+    Copyright (C) 2026 Keysight Technologies
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -383,6 +384,16 @@ bool Foam::functionObjects::fieldAverage::read(const dictionary& dict)
     readAveragingProperties();
 
     Info<< endl;
+
+    // Initialise operand mean fields immediately so that they are registered
+    // before any subsequent dynamic mesh changes (e.g. AMR with
+    // dynamicRefineFvMesh). Otherwise, lazy initialisation in calcAverages()
+    // would attempt to read mean fields from disk after the mesh has been
+    // refined during the first time step on restart, causing a size mismatch
+    if (!initialised_)
+    {
+        initialize();
+    }
 
     return true;
 }
