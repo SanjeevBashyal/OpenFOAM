@@ -38,6 +38,7 @@ License
 #include "sigFpe.H"
 #include "cellSet.H"
 #include "HashOps.H"
+#include "Function1.H"
 
 // * * * * * * * * * * * * * * Static Data Members * * * * * * * * * * * * * //
 
@@ -192,6 +193,15 @@ void Foam::dynamicRefineFvMesh::readDict()
     }
 
     refineDict.readEntry("dumpLevel", dumpLevel_);
+
+    maxRefinementCellsPercentagePtr_ =
+        Function1<scalar>::NewIfPresent
+        (
+            "maxRefinementCellsPercentage",
+            refineDict,
+            word::null,
+            this
+        );
 }
 
 
@@ -1125,6 +1135,8 @@ bool Foam::dynamicRefineFvMesh::init(const bool doInit)
 
     protectedCell_.setSize(nCells());
     nRefinementIterations_ = 0;
+    maxRefinementCells_ = -1;
+
     dumpLevel_ = false;
 
     // Read static part of dictionary
@@ -1285,6 +1297,12 @@ bool Foam::dynamicRefineFvMesh::init(const bool doInit)
 }
 
 
+// * * * * * * * * * * * * * * * * Destructor  * * * * * * * * * * * * * * * //
+
+Foam::dynamicRefineFvMesh::~dynamicRefineFvMesh()
+{}  // Function1 was forward declared
+
+
 // * * * * * * * * * * * * * * * Member Functions  * * * * * * * * * * * * * //
 
 bool Foam::dynamicRefineFvMesh::updateTopology()
@@ -1370,6 +1388,41 @@ bool Foam::dynamicRefineFvMesh::updateTopology()
         );
         const label nBufferLayers = refineDict.get<label>("nBufferLayers");
 
+        maxRefinementCells_ = -1;
+
+        if (maxRefinementCellsPercentagePtr_)
+        {
+            const scalar maxRefinementCellsPercentage =
+                maxRefinementCellsPercentagePtr_->value
+                (
+                    time().timeOutputValue()
+                );
+
+            if
+            (
+                maxRefinementCellsPercentage < 0
+             || maxRefinementCellsPercentage > 100
+            )
+            {
+                FatalErrorInFunction
+                    << "Illegal maxRefinementCellsPercentage "
+                    << maxRefinementCellsPercentage << nl
+                    << "The maxRefinementCellsPercentage setting in the"
+                    << " dynamicMeshDict should be in the range [0, 100]." << nl
+                    << exit(FatalError);
+            }
+
+            maxRefinementCells_ = label
+            (
+                maxRefinementCellsPercentage*globalData().nTotalCells()/100.0
+            );
+
+            DebugInFunction
+                << "maxRefinementCellsPercentage: limiting selected"
+                << " refinement candidates to " << maxRefinementCells_
+                << " cells before 2:1 consistency expansion." << endl;
+        }
+
         // Cells marked for refinement or otherwise protected from unrefinement.
         bitSet refineCell(nCells());
 
@@ -1381,6 +1434,13 @@ bool Foam::dynamicRefineFvMesh::updateTopology()
             vFld,
             refineCell
         );
+
+        if (maxRefinementCells_ == 0)
+        {
+            // No refinement is scheduled for this interval.
+            // Avoid marking cells as protected from unrefinement.
+            refineCell.reset();
+        }
 
         if (globalData().nTotalCells() < maxCells)
         {
