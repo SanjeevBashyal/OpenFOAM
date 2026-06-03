@@ -6,7 +6,8 @@
      \\/     M anipulation  |
 -------------------------------------------------------------------------------
     Copyright (C) 2011-2015 OpenFOAM Foundation
-    Copyright (C) 2015-2026 OpenCFD Ltd.
+    Copyright (C) 2015-2025 OpenCFD Ltd.
+    Copyright (C) 2026 Keysight Technologies
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -268,6 +269,20 @@ public:
 
         //- Helper function to print a stack, with optional upper limit.
         static void printStack(Ostream& os, int size = -1);
+
+        //- Print the current memory high-water mark summed per node.
+        //- Caution: includes MPI communication
+        static void printMemory_hwm
+        (
+            //! The message to display
+            const std::string& message,
+            //! The originating function name
+            const char* functionName = nullptr,
+            //! The source file name (optional)
+            const char* sourceFileName = nullptr,
+            //! The source file line number (optional)
+            const int sourceFileLineNumber = -1
+        );
 
         //- True if FOAM_ABORT is on.
         static bool useAbort();
@@ -542,6 +557,18 @@ extern IOerror FatalIOError;
 //  complete the interface of a derived class even if they should never be
 //  called for this derived class.
 #define NotImplemented notImplemented(FUNCTION_NAME)
+
+//- Report memory high-water mark using Foam::error::printMemory_hwm()
+//- for functionName in file __FILE__ at line __LINE__.
+//  Caution : includes MPI communication
+#define PrintMemoryIn(Message, funcName)                                       \
+    ::Foam::error::printMemory_hwm((Message), (funcName), __FILE__,__LINE__)
+
+//- Report memory high-water mark using Foam::error::printMemory_hwm()
+//- for FUNCTION_NAME in file __FILE__ at line __LINE__
+//  Caution : includes MPI communication
+#define PrintMemoryInFunction(Message)                                         \
+    ::Foam::error::printMemory_hwm((Message), FUNCTION_NAME, __FILE__, __LINE__)
 
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

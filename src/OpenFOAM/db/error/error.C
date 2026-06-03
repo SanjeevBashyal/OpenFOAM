@@ -7,6 +7,7 @@
 -------------------------------------------------------------------------------
     Copyright (C) 2011-2014 OpenFOAM Foundation
     Copyright (C) 2015-2025 OpenCFD Ltd.
+    Copyright (C) 2026 Keysight Technologies
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -36,6 +37,7 @@ Note
 #include "UPstream.H"
 #include "StringStream.H"
 #include "foamVersion.H"
+#include "memInfo.H"
 #include "OSspecific.H"
 #include "Enum.H"
 #include "Switch.H"
@@ -118,6 +120,64 @@ bool Foam::error::useAbort()
 {
     // FOAM_ABORT env set and contains bool-type value
     return static_cast<bool>(Switch::find(Foam::getEnv("FOAM_ABORT")));
+}
+
+
+void Foam::error::printMemory_hwm
+(
+    const std::string& message,
+    const char* functionName,
+    const char* sourceFileName,
+    const int sourceFileLineNumber
+)
+{
+    // Write to stdout (or stderr)
+    // auto& os = (use_stderr ? std::cerr : std::cout);
+    auto& os = (Foam::infoDetailLevel > 0 ? std::cout : std::cerr);
+    // auto& os = std::cout;
+
+    int64_t hwm = memInfo::get_hwm();
+
+    if (UPstream::is_rank(UPstream::commLocalNode()))
+    {
+        // The per-node total
+        UPstream::mpiAllReduce_sum(&hwm, 1, UPstream::commLocalNode());
+    }
+
+    if (UPstream::master(UPstream::commLocalNode()))
+    {
+        // Output the per-node total on the master of that node,
+        // prefix with the node id (not the rank id)
+        // NB: use per-line buffering for cleaner output.
+
+        std::ostringstream buf;
+        buf << "[node"
+            << UPstream::myProcNo(UPstream::commInterNode())
+            << ":mem_hwm] " << hwm;
+
+        if (!message.empty())
+        {
+            buf << ' ' << message.c_str();
+        }
+
+        if (functionName && *functionName && sourceFileLineNumber)
+        {
+            buf << " (" << functionName;
+
+            if (sourceFileName && *sourceFileName)
+            {
+                buf << "; File: " << sourceFileName;
+
+                if (sourceFileLineNumber > 0)
+                {
+                    buf<< " Line: " << sourceFileLineNumber;
+                }
+            }
+            buf<< ')';
+        }
+        buf << '\n';
+        os  << buf.str() << std::flush;
+    }
 }
 
 
