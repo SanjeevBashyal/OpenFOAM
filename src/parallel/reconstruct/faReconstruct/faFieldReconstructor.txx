@@ -6,7 +6,7 @@
      \\/     M anipulation  |
 -------------------------------------------------------------------------------
     Copyright (C) 2016-2017 Wikki Ltd
-    Copyright (C) 2018-2023 OpenCFD Ltd.
+    Copyright (C) 2018-2026 OpenCFD Ltd.
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -42,226 +42,218 @@ Foam::faFieldReconstructor::reconstructField
     const UPtrList<GeometricField<Type, faPatchField, areaMesh>>& procFields
 ) const
 {
-    // Create the internalField
-    Field<Type> internalField(mesh_.nFaces());
+    // Construct field with blank slate for internal, and with null boundaries
+    auto tfield = tmp<GeometricField<Type, faPatchField, areaMesh>>::New
+    (
+        fieldObject,
+        mesh_,
+        procFields[0].dimensions(),
+        Field<Type>(mesh_.nFaces()),
+        UPtrList<faPatchField<Type>>()
+    );
 
-    // Create the patch fields
-    PtrList<faPatchField<Type>> patchFields(mesh_.boundary().size());
+    tfield.ref().oriented() = procFields[0].oriented();
 
+    auto& tgtInternal = tfield.ref().internalFieldRef();
+    auto& boundaries = tfield.ref().boundaryFieldRef();
 
-    // Create global mesh patches starts
+    boundaries.resize_null(mesh_.boundary().size());  // extra safety
 
-    labelList gStarts(mesh_.boundary().size(), -1);
+    // The patch starts (global mesh)
+    const labelList gStarts(mesh_.boundary().patchStarts());
 
-    if (mesh_.boundary().size() > 0)
+    forAll(procMeshes_, proci)
     {
-        gStarts[0] = mesh_.nInternalEdges();
-    }
+        const auto& procField = procFields[proci];
+        const auto& procMesh = procMeshes_[proci];
 
-    for(label i=1; i<mesh_.boundary().size(); i++)
-    {
-        gStarts[i] = gStarts[i-1] + mesh_.boundary()[i-1].labelList::size();
-    }
-
-    forAll(procMeshes_, procI)
-    {
-        const GeometricField<Type, faPatchField, areaMesh>& procField =
-            procFields[procI];
+        // The (edge,face,boundary)ProcAddressing for the current procMesh
+        const auto& edgeProcAddr = edgeProcAddressing_[proci];
+        const auto& faceProcAddr = faceProcAddressing_[proci];
+        const auto& boundaryProcAddr = boundaryProcAddressing_[proci];
 
         // Set the face values in the reconstructed field
-        internalField.rmap
-        (
-            procField.internalField(),
-            faceProcAddressing_[procI]
-        );
+        tgtInternal.rmap(procField.primitiveField(), faceProcAddr);
 
 
+        // The patch starts (local mesh)
+        const labelList starts(procMesh.boundary().patchStarts());
 
         // Set the boundary patch values in the reconstructed field
 
-        labelList starts(procMeshes_[procI].boundary().size(), -1);
-
-        if(procMeshes_[procI].boundary().size() > 0)
+        forAll(boundaryProcAddr, patchi)
         {
-            starts[0] = procMeshes_[procI].nInternalEdges();
-        }
-
-        for(label i=1; i<procMeshes_[procI].boundary().size(); i++)
-        {
-            starts[i] =
-                starts[i-1]
-              + procMeshes_[procI].boundary()[i-1].labelList::size();
-        }
-
-        forAll(boundaryProcAddressing_[procI], patchI)
-        {
-            // Get patch index of the original patch
-            const label curBPatch = boundaryProcAddressing_[procI][patchI];
-
             // Get addressing slice for this patch
-
-//             const labelList::subList cp =
-//                 procMeshes_[procI].boundary()[patchI].patchSlice
-//                 (
-//                     edgeProcAddressing_[procI]
-//                 );
-
-            const labelList::subList cp =
-                labelList::subList
+//             const auto cp =
+//                 procMesh.boundary()[patchi].patchSlice(edgeProcAddr);
+            const auto cp =
+                edgeProcAddr.slice
                 (
-                    edgeProcAddressing_[procI],
-                    procMeshes_[procI].boundary()[patchI].size(),
-                    starts[patchI]
+                    starts[patchi],
+                    procMesh.boundary()[patchi].size()
                 );
 
+
+            // Get patch index of the original patch,
             // check if the boundary patch is not a processor patch
-            if (curBPatch >= 0)
+            if
+            (
+                const auto tgtPatchi = boundaryProcAddr[patchi];
+                (tgtPatchi >= 0)
+            )
             {
                 // Regular patch. Fast looping
 
-                if (!patchFields.set(curBPatch))
+                const auto& oldPatchField = procField.boundaryField()[patchi];
+
+                if (!boundaries.test(tgtPatchi))
                 {
-                    patchFields.set
+                    boundaries.set
                     (
-                        curBPatch,
+                        tgtPatchi,
                         faPatchField<Type>::New
                         (
-                            procField.boundaryField()[patchI],
-                            mesh_.boundary()[curBPatch],
-                            faPatchField<Type>::Internal::null(),
+                            oldPatchField,
+                            mesh_.boundary()[tgtPatchi],
+                            tgtInternal,
                             faPatchFieldReconstructor
                             (
-                                mesh_.boundary()[curBPatch].size(),
-                                procField.boundaryField()[patchI].size()
+                                mesh_.boundary()[tgtPatchi].size(),
+                                oldPatchField.size()
                             )
                         )
                     );
                 }
 
-                const label curPatchStart = gStarts[curBPatch];
-//                     mesh_.boundary()[curBPatch].start();
+                const label tgtPatchStart = gStarts[tgtPatchi];
+//                     mesh_.boundary()[tgtPatchi].start();
 
                 labelList reverseAddressing(cp.size());
 
-                forAll(cp, edgeI)
+                if (noEdgeEncoding_)
                 {
-                    // Subtract one to take into account offsets for
-                    // face direction.
-//                     reverseAddressing[edgeI] = cp[edgeI] - 1 - curPatchStart;
-                    reverseAddressing[edgeI] = cp[edgeI] - curPatchStart;
+                    forAll(cp, edgei)
+                    {
+                        // FatalError if (cp[edgei] < 0)
+                        reverseAddressing[edgei] =
+                            (cp[edgei] - tgtPatchStart);
+                    }
+                }
+                else
+                {
+                    // With '-1' to account for face direction
+                    forAll(cp, edgei)
+                    {
+                        // FatalError if (cp[edgei] <= 0)
+                        reverseAddressing[edgei] =
+                            (cp[edgei] - 1 - tgtPatchStart);
+                    }
                 }
 
-                patchFields[curBPatch].rmap
-                (
-                    procField.boundaryField()[patchI],
-                    reverseAddressing
-                );
+                boundaries[tgtPatchi].rmap(oldPatchField, reverseAddressing);
             }
             else
             {
-                const Field<Type>& curProcPatch =
-                    procField.boundaryField()[patchI];
+                // Processor patch
+
+                const auto& oldPatchField = procField.boundaryField()[patchi];
 
                 // In processor patches, there's a mix of internal faces (some
                 // of them turned) and possible cyclics. Slow loop
-                forAll(cp, edgeI)
+                forAll(cp, patchEdgei)
                 {
-                    // Subtract one to take into account offsets for
-                    // face direction.
-//                     label curE = cp[edgeI] - 1;
-                    label curE = cp[edgeI];
+                    const auto& edgeValue = oldPatchField[patchEdgei];
 
-                    // Is the face on the boundary?
-                    if (curE >= mesh_.nInternalEdges())
+                    // The target edge, with '-1' to account for edge direction
+                    label tgtEdgei =
+                    (
+                        noEdgeEncoding_
+                      ? cp[patchEdgei]
+                      : (Foam::mag(cp[patchEdgei] - 1))
+                    );
+
+                    if (cp[patchEdgei] < 0)
                     {
-//                         label curBPatch = mesh_.boundary().whichPatch(curE);
-                        label curBPatch = -1;
+                        // The incoming edge is flipped (eg, neigbour side)
+                        // - ignore its contribution
+                    }
+                    else if (tgtEdgei < mesh_.nInternalEdges())
+                    {
+                        // Target edge is an internal edge - ignore
+                    }
+                    else
+                    {
+                        // Target edge is a boundary, find which one.
 
-                        forAll(mesh_.boundary(), pI)
+//                     label tgtPatchi =
+//                         mesh_.boundary().whichPatch(tgtEdgei);
+
+                        // Binary search in patch starts (with +1 to
+                        // include the start in the comparison)
+
+                        const label tgtPatchi =
+                            Foam::findLower(gStarts, (tgtEdgei+1));
+
+                        if (tgtPatchi < 0)
                         {
-                            if
-                            (
-                                curE >= gStarts[pI]
-                             && curE <
-                                (
-                                    gStarts[pI]
-                                  + mesh_.boundary()[pI].labelList::size()
-                                )
-                            )
-                            {
-                                curBPatch = pI;
-                            }
+                            FatalErrorInFunction
+                                << "Edge " << tgtEdgei
+                                << " not found in any of the patches" << nl
+                                << "The patches appear to be inconsistent"
+                                   " with the mesh :" << endl
+                                << abort(FatalError);
                         }
 
-                        if (!patchFields.set(curBPatch))
+                        if (!boundaries.test(tgtPatchi))
                         {
-                            patchFields.set
+                            boundaries.set
                             (
-                                curBPatch,
+                                tgtPatchi,
                                 faPatchField<Type>::New
                                 (
-                                    mesh_.boundary()[curBPatch].type(),
-                                    mesh_.boundary()[curBPatch],
-                                    faPatchField<Type>::Internal::null()
+                                    mesh_.boundary()[tgtPatchi].type(),
+                                    mesh_.boundary()[tgtPatchi],
+                                    tgtInternal
                                 )
                             );
                         }
 
                         // add the edge
-//                         label curPatchEdge =
-//                             mesh_.boundary()
-//                                 [curBPatch].whichEdge(curE);
+//                         label tgtPatchEdgei =
+//                             mesh_.boundary()[tgtPatchi].whichEdge(tgtEdgei);
 
-                        label curPatchEdge = curE - gStarts[curBPatch];
+                        label tgtPatchEdgei = (tgtEdgei - gStarts[tgtPatchi]);
 
-                        patchFields[curBPatch][curPatchEdge] =
-                            curProcPatch[edgeI];
+                        boundaries[tgtPatchi][tgtPatchEdgei] = edgeValue;
                     }
                 }
             }
         }
     }
 
-    forAll(mesh_.boundary(), patchI)
+    forAll(mesh_.boundary(), patchi)
     {
         // add empty patches
         if
         (
-            isA<emptyFaPatch>(mesh_.boundary()[patchI])
-         && !patchFields.set(patchI)
+            isA<emptyFaPatch>(mesh_.boundary()[patchi])
+         && !boundaries.test(patchi)
         )
         {
-            patchFields.set
+            boundaries.set
             (
-                patchI,
+                patchi,
                 faPatchField<Type>::New
                 (
                     faPatchFieldBase::emptyType(),
-                    mesh_.boundary()[patchI],
-                    faPatchField<Type>::Internal::null()
+                    mesh_.boundary()[patchi],
+                    tgtInternal
                 )
             );
         }
     }
 
-
-    // Now construct and write the field
-    // setting the internalField and patchFields
-    return tmp<GeometricField<Type, faPatchField, areaMesh>>::New
-    (
-        IOobject
-        (
-            fieldObject.name(),
-            mesh_.thisDb().time().timeName(),
-            mesh_.thisDb(),
-            IOobject::NO_READ,
-            IOobject::NO_WRITE
-        ),
-        mesh_,
-        procFields[0].dimensions(),
-        internalField,
-        patchFields
-    );
+    return tfield;
 }
 
 
@@ -273,245 +265,304 @@ Foam::faFieldReconstructor::reconstructField
     const UPtrList<GeometricField<Type, faePatchField, edgeMesh>>& procFields
 ) const
 {
-    // Create the internalField
-    Field<Type> internalField(mesh_.nInternalEdges());
+    // Construct field with blank slate for internal, and with null boundaries
+    auto tfield = tmp<GeometricField<Type, faePatchField, edgeMesh>>::New
+    (
+        fieldObject,
+        mesh_,
+        procFields[0].dimensions(),
+        Field<Type>(mesh_.nInternalEdges()),
+        UPtrList<faePatchField<Type>>()
+    );
 
-    // Create the patch fields
-    PtrList<faePatchField<Type>> patchFields(mesh_.boundary().size());
+    tfield.ref().oriented() = procFields[0].oriented();
+
+    auto& tgtInternal = tfield.ref().internalFieldRef();
+    auto& boundaries = tfield.ref().boundaryFieldRef();
+
+    boundaries.resize_null(mesh_.boundary().size());  // extra safety
+
+    // The patch starts (global mesh)
+    const labelList gStarts(mesh_.boundary().patchStarts());
 
 
-    labelList gStarts(mesh_.boundary().size(), -1);
+    // HACK: until we add flip information there is no other way
+    // to track when the processor boundary value has flipped
 
-    if(mesh_.boundary().size() > 0)
+    const auto& edgeOwner = mesh_.edgeOwner();
+
+    bitSet boundaryEdgeFlips;
+
+    forAll(procMeshes_, proci)
     {
-        gStarts[0] = mesh_.nInternalEdges();
-    }
+        const auto& procField = procFields[proci];
+        const auto& procMesh = procMeshes_[proci];
 
-    for(label i=1; i<mesh_.boundary().size(); i++)
-    {
-        gStarts[i] = gStarts[i-1] + mesh_.boundary()[i-1].labelList::size();
-    }
+        // The (edge,face,boundary)ProcAddressing for the current procMesh
+        const auto& edgeProcAddr = edgeProcAddressing_[proci];
+        const auto& faceProcAddr = faceProcAddressing_[proci];
+        const auto& boundaryProcAddr = boundaryProcAddressing_[proci];
 
-
-    forAll(procMeshes_, procI)
-    {
-        const GeometricField<Type, faePatchField, edgeMesh>& procField =
-            procFields[procI];
-
-        // Set the face values in the reconstructed field
+        // Set the edge values in the reconstructed field
 
         // It is necessary to create a copy of the addressing array to
         // take care of the face direction offset trick.
-        //
         {
-            labelList curAddr(edgeProcAddressing_[procI]);
+            const auto& edgeMap = edgeProcAddressing_[proci];
 
-//             forAll(curAddr, addrI)
-//             {
-//                 curAddr[addrI] -= 1;
-//             }
+            if (noEdgeEncoding_)
+            {
+                // Set the edge values in the reconstructed field
+                tgtInternal.rmap(procField.primitiveField(), edgeMap);
 
-            internalField.rmap
-            (
-                procField.internalField(),
-                curAddr
-            );
+                // HACK: track sign flips without any edge flip information!!
+                boundaryEdgeFlips.clear();
+                const auto nInternalEdges = procMesh.nInternalEdges();
+                for
+                (
+                    label edgei = nInternalEdges;
+                    edgei < procMesh.nEdges();
+                    ++edgei
+                )
+                {
+                    // The corresponding owner face in the serial mesh:
+                    auto serialEdgei = edgeProcAddr[edgei];
+                    auto ownFacei = faceProcAddr[procMesh.edgeOwner()[edgei]];
+
+                    if (edgeOwner[serialEdgei] != ownFacei)
+                    {
+                        boundaryEdgeFlips.set(edgei - nInternalEdges);
+                    }
+                }
+            }
+            else
+            {
+                // Addressing into original field
+                labelList curAddr(edgeMap.size());
+
+                std::transform
+                (
+                    edgeMap.begin(), edgeMap.end(), curAddr.begin(),
+                    [](auto val){ return (Foam::mag(val)-1); }
+                );
+
+                if (procField.is_oriented())
+                {
+                    // Correctly oriented copy of internal field
+                    Field<Type> orientedInternal(procField.primitiveField());
+                    forAll(orientedInternal, i)
+                    {
+                        if (edgeMap[i] < 0)
+                        {
+                            orientedInternal[i] = -orientedInternal[i];
+                        }
+                    }
+
+                    // Set the edge values in the reconstructed field
+                    tgtInternal.rmap(orientedInternal, curAddr);
+                }
+                else
+                {
+                    // Set the edge values in the reconstructed field
+                    tgtInternal.rmap(procField.primitiveField(), curAddr);
+                }
+            }
         }
+
+        // The patch starts (local mesh)
+        const labelList starts(procMesh.boundary().patchStarts());
 
         // Set the boundary patch values in the reconstructed field
 
-        labelList starts(procMeshes_[procI].boundary().size(), -1);
-
-        if(procMeshes_[procI].boundary().size() > 0)
+        forAll(boundaryProcAddr, patchi)
         {
-            starts[0] = procMeshes_[procI].nInternalEdges();
-        }
-
-        for(label i=1; i<procMeshes_[procI].boundary().size(); i++)
-        {
-            starts[i] =
-                starts[i-1]
-              + procMeshes_[procI].boundary()[i-1].labelList::size();
-        }
-
-        forAll(boundaryProcAddressing_[procI], patchI)
-        {
-            // Get patch index of the original patch
-            const label curBPatch = boundaryProcAddressing_[procI][patchI];
-
             // Get addressing slice for this patch
+//             const auto cp =
+//                 procMesh.boundary()[patchi].patchSlice(edgeProcAddr);
 
-//             const labelList::subList cp =
-//                 procMeshes_[procI].boundary()[patchI].patchSlice
-//                 (
-//                     faceProcAddressing_[procI]
-//                 );
-
-            const labelList::subList cp =
-                labelList::subList
+            const auto cp =
+                edgeProcAddr.slice
                 (
-                    edgeProcAddressing_[procI],
-                    procMeshes_[procI].boundary()[patchI].size(),
-                    starts[patchI]
+                    starts[patchi],
+                    procMesh.boundary()[patchi].size()
                 );
 
+            // Get patch index of the original patch,
             // check if the boundary patch is not a processor patch
-            if (curBPatch >= 0)
+            if
+            (
+                const auto tgtPatchi = boundaryProcAddr[patchi];
+                (tgtPatchi >= 0)
+            )
             {
                 // Regular patch. Fast looping
 
-                if (!patchFields.set(curBPatch))
+                const auto& oldPatchField = procField.boundaryField()[patchi];
+
+                if (!boundaries.test(tgtPatchi))
                 {
-                    patchFields.set
+                    boundaries.set
                     (
-                        curBPatch,
+                        tgtPatchi,
                         faePatchField<Type>::New
                         (
-                            procField.boundaryField()[patchI],
-                            mesh_.boundary()[curBPatch],
-                            faePatchField<Type>::Internal::null(),
+                            oldPatchField,
+                            mesh_.boundary()[tgtPatchi],
+                            tgtInternal,
                             faPatchFieldReconstructor
                             (
-                                mesh_.boundary()[curBPatch].size(),
-                                procField.boundaryField()[patchI].size()
+                                mesh_.boundary()[tgtPatchi].size(),
+                                procField.boundaryField()[patchi].size()
                             )
                         )
                     );
                 }
 
-                const label curPatchStart = gStarts[curBPatch];
-//                     mesh_.boundary()[curBPatch].start();
+                const label tgtPatchStart = gStarts[tgtPatchi];
+//                     mesh_.boundary()[tgtPatchi].start();
 
                 labelList reverseAddressing(cp.size());
 
-                forAll(cp, edgeI)
+                if (noEdgeEncoding_)
                 {
-                    // Subtract one to take into account offsets for
-                    // face direction.
-//                     reverseAddressing[faceI] = cp[faceI] - 1 - curPatchStart;
-                    reverseAddressing[edgeI] = cp[edgeI] - curPatchStart;
+                    forAll(cp, edgei)
+                    {
+                        reverseAddressing[edgei] =
+                            (cp[edgei] - tgtPatchStart);
+                    }
+                }
+                else
+                {
+                    forAll(cp, edgei)
+                    {
+                        // With -1 to account for edge direction.
+                        reverseAddressing[edgei] =
+                            (cp[edgei] - 1 - tgtPatchStart);
+                    }
                 }
 
-                patchFields[curBPatch].rmap
-                (
-                    procField.boundaryField()[patchI],
-                    reverseAddressing
-                );
+                boundaries[tgtPatchi].rmap(oldPatchField, reverseAddressing);
             }
             else
             {
-                const Field<Type>& curProcPatch =
-                    procField.boundaryField()[patchI];
+                // Processor patch
+
+                const auto& oldPatchField = procField.boundaryField()[patchi];
 
                 // In processor patches, there's a mix of internal faces (some
                 // of them turned) and possible cyclics. Slow loop
-                forAll(cp, edgeI)
+
+                // For the loop:
+                // - track boundaryEdgei on the proc-local mesh as addressing
+                //   into boundaryEdgeFlips.
+                // - track patchEdgei on the proc-local mesh patch.
+                const auto patchOffset =
+                    (starts[patchi] - procMesh.nInternalEdges());
+
+                for (label patchEdgei = 0; patchEdgei < cp.size(); ++patchEdgei)
                 {
-//                     label curF = cp[edgeI] - 1;
-                    label curE = cp[edgeI];
+                    const auto& edgeValue = oldPatchField[patchEdgei];
 
-                    // Is the face turned the right side round
-                    if (curE >= 0)
+                    // The target edge, with '-1' to account for edge direction
+                    label tgtEdgei =
+                    (
+                        noEdgeEncoding_
+                      ? cp[patchEdgei]
+                      : (Foam::mag(cp[patchEdgei]) - 1)
+                    );
+
+                    if
+                    (
+                        (cp[patchEdgei] < 0) ||
+                        (
+                            noEdgeEncoding_
+                         && boundaryEdgeFlips.test(patchOffset+patchEdgei)
+                        )
+                    )
                     {
-                        // Is the face on the boundary?
-                        if (curE >= mesh_.nInternalEdges())
+                        // The incoming edge is flipped (eg, neigbour side)
+                        // - ignore its contribution
+                    }
+                    else if (tgtEdgei < mesh_.nInternalEdges())
+                    {
+                        // Target edge is an internal edge
+
+                        // Processor patch -> internal face
+                        tgtInternal[tgtEdgei] = edgeValue;
+                    }
+                    else
+                    {
+                        // Target edge is a boundary, find which one.
+
+//                         label tgtPatchi =
+//                             mesh_.boundary().whichPatch(tgtEdgei);
+
+                        // Binary search in patch starts (with +1 to
+                        // include the start in the comparison)
+
+                        const label tgtPatchi =
+                            Foam::findLower(gStarts, (tgtEdgei+1));
+
+                        if (tgtPatchi < 0)
                         {
-//                             label curBPatch =
-//                                 mesh_.boundary().whichPatch(curF);
+                            FatalErrorInFunction
+                                << "Edge " << tgtEdgei
+                                << " not found in any of the patches" << nl
+                                << "The patches appear to be inconsistent"
+                                   " with the mesh :" << endl
+                                << abort(FatalError);
+                        }
 
-                            label curBPatch = -1;
-
-                            forAll(mesh_.boundary(), pI)
-                            {
-                                if
+                        if (!boundaries.test(tgtPatchi))
+                        {
+                            boundaries.set
+                            (
+                                tgtPatchi,
+                                faePatchField<Type>::New
                                 (
-                                    curE >= gStarts[pI]
-                                 && curE <
-                                    (
-                                        gStarts[pI]
-                                      + mesh_.boundary()[pI].labelList::size()
-                                    )
+                                    mesh_.boundary()[tgtPatchi].type(),
+                                    mesh_.boundary()[tgtPatchi],
+                                    tgtInternal
                                 )
-                                {
-                                    curBPatch = pI;
-                                }
-                            }
-
-                            if (!patchFields.set(curBPatch))
-                            {
-                                patchFields.set
-                                (
-                                    curBPatch,
-                                    faePatchField<Type>::New
-                                    (
-                                        mesh_.boundary()[curBPatch].type(),
-                                        mesh_.boundary()[curBPatch],
-                                        faePatchField<Type>::Internal::null()
-                                    )
-                                );
-                            }
-
-                            // add the face
-//                             label curPatchFace =
-//                                 mesh_.boundary()
-//                                 [curBPatch].whichEdge(curF);
-
-                            label curPatchEdge = curE - gStarts[curBPatch];
-
-                            patchFields[curBPatch][curPatchEdge] =
-                                curProcPatch[edgeI];
+                            );
                         }
-                        else
-                        {
-                            // Internal face
-                            internalField[curE] = curProcPatch[edgeI];
-                        }
+
+                        // add the value
+//                         label tgtPatchEdgei =
+//                             mesh_.boundary()[tgtPatchi].whichEdge(tgtEdgei);
+
+                        label tgtPatchEdgei(tgtEdgei - gStarts[tgtPatchi]);
+
+                        boundaries[tgtPatchi][tgtPatchEdgei] = edgeValue;
                     }
                 }
             }
         }
     }
 
-    forAll(mesh_.boundary(), patchI)
+    forAll(mesh_.boundary(), patchi)
     {
         // add empty patches
         if
         (
-            isA<emptyFaPatch>(mesh_.boundary()[patchI])
-         && !patchFields.set(patchI)
+            isA<emptyFaPatch>(mesh_.boundary()[patchi])
+         && !boundaries.test(patchi)
         )
         {
-            patchFields.set
+            boundaries.set
             (
-                patchI,
+                patchi,
                 faePatchField<Type>::New
                 (
                     faePatchFieldBase::emptyType(),
-                    mesh_.boundary()[patchI],
-                    faePatchField<Type>::Internal::null()
+                    mesh_.boundary()[patchi],
+                    tgtInternal
                 )
             );
         }
     }
 
-
-    // Now construct and write the field
-    // setting the internalField and patchFields
-    return tmp<GeometricField<Type, faePatchField, edgeMesh>>::New
-    (
-        IOobject
-        (
-            fieldObject.name(),
-            mesh_.thisDb().time().timeName(),
-            mesh_.thisDb(),
-            IOobject::NO_READ,
-            IOobject::NO_WRITE
-        ),
-        mesh_,
-        procFields[0].dimensions(),
-        internalField,
-        patchFields
-    );
+    return tfield;
 }
 
 
@@ -530,21 +581,19 @@ Foam::faFieldReconstructor::reconstructAreaField
 
     forAll(procMeshes_, proci)
     {
-        procFields.set
+        procFields.emplace_set
         (
             proci,
-            new GeometricField<Type, faPatchField, areaMesh>
+            IOobject
             (
-                IOobject
-                (
-                    fieldObject.name(),
-                    procMeshes_[proci].thisDb().time().timeName(),
-                    procMeshes_[proci].thisDb(),
-                    IOobject::MUST_READ,
-                    IOobject::NO_WRITE
-                ),
-                procMeshes_[proci]
-            )
+                fieldObject.name(),
+                procMeshes_[proci].thisDb().time().timeName(),
+                procMeshes_[proci].thisDb(),
+                IOobjectOption::MUST_READ,
+                IOobjectOption::NO_WRITE,
+                IOobjectOption::NO_REGISTER
+            ),
+            procMeshes_[proci]
         );
     }
 
@@ -578,21 +627,19 @@ Foam::faFieldReconstructor::reconstructEdgeField
 
     forAll(procMeshes_, proci)
     {
-        procFields.set
+        procFields.emplace_set
         (
             proci,
-            new GeometricField<Type, faePatchField, edgeMesh>
+            IOobject
             (
-                IOobject
-                (
-                    fieldObject.name(),
-                    procMeshes_[proci].thisDb().time().timeName(),
-                    procMeshes_[proci].thisDb(),
-                    IOobject::MUST_READ,
-                    IOobject::NO_WRITE
-                ),
-                procMeshes_[proci]
-            )
+                fieldObject.name(),
+                procMeshes_[proci].thisDb().time().timeName(),
+                procMeshes_[proci].thisDb(),
+                IOobjectOption::MUST_READ,
+                IOobjectOption::NO_WRITE,
+                IOobjectOption::NO_REGISTER
+            ),
+            procMeshes_[proci]
         );
     }
 

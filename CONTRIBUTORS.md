@@ -1,6 +1,6 @@
-# Contributors to OpenFOAM
+# Contributors to OpenFOAM&reg;
 
-The following is a list of known contributors to OpenFOAM.
+The following is a list of known contributors to OpenFOAM&reg;.
 It is likely incomplete...
 
 ## Contributors (alphabetical by surname)
@@ -14,6 +14,7 @@ It is likely incomplete...
 - Gabriel Barajas
 - Kutalmis Bercin
 - Julius Bergmann
+- Gerasimos Chourdakis
 - Ivor Clifford
 - Greg Collecutt
 - Jonathan Cranford
@@ -21,19 +22,21 @@ It is likely incomplete...
 - Sergio Ferraris
 - Matej Forman
 - Marian Fuchs
+- Vijaya Kumar G
 - Gabriel Gerlero
 - Pawan Ghildiyal
 - Chris Greenshields
 - Bernhard Gschaider
 - Andrew Heather
 - David Hill
-- Cristóbal Ibáñez
+- Cristbal Ibez
 - Yoshiaki Inoue
 - Mattijs Janssens
 - Andrew Jackson
 - Hrvoje Jasak
 - Alexander Kabat vel Job
 - Thilo Knacke
+- Marine Lasbleis
 - Shannon Leakey
 - Sergey Lesnik
 - Tommaso Lucchini
@@ -48,6 +51,7 @@ It is likely incomplete...
 - Victor Olesen
 - Evangelos Papoutsis-Kiachagias
 - Juho Peltola
+- Robert Perry
 - Josep Pocurull
 - Johan Roenby
 - Henrik Rusche
@@ -66,8 +70,16 @@ It is likely incomplete...
 - Gregor Weiss
 - Volker Weissmann
 - Henry Weller
+- Qizhe Wen
 - Niklas Wikstrom
 - Guanyang Xue
 - Thorsten Zirwes
+
+## Maintainers
+
+- Andrew Heather
+- Mattijs Janssens
+- Mark Olesen
+- Kutalmis Bercin
 
 <!----------------------------------------------------------------------------->

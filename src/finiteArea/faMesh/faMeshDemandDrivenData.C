@@ -38,6 +38,7 @@ License
 #include "emptyFaPatchFields.H"
 #include "wedgeFaPatch.H"
 #include "triangle.H"
+#include "treeBoundBox.H"
 
 // * * * * * * * * * * * * * * * Local Functions * * * * * * * * * * * * * * //
 
@@ -691,7 +692,8 @@ void Foam::faMesh::calcLe() const
         dimLength
         // -> calculatedType()
     );
-    edgeVectorField& Le = *LePtr_;
+    auto& Le = *LePtr_;
+    Le.setOriented();
 
     // Need face centres
     const areaVectorField& fCentres = areaCentres();

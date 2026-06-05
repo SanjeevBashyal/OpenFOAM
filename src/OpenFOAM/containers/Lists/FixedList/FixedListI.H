@@ -6,7 +6,7 @@
      \\/     M anipulation  |
 -------------------------------------------------------------------------------
     Copyright (C) 2011-2016 OpenFOAM Foundation
-    Copyright (C) 2017-2025 OpenCFD Ltd.
+    Copyright (C) 2017-2026 OpenCFD Ltd.
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -41,22 +41,6 @@ template<class T, unsigned N>
 inline Foam::FixedList<T, N>::FixedList(Foam::zero)
 {
     this->fill(Foam::zero{});
-}
-
-
-template<class T, unsigned N>
-inline Foam::FixedList<T, N>::FixedList(const FixedList<T, N>& list)
-{
-    // std::execution::unsequenced_policy
-    std::copy(list.begin(), list.end(), v_);
-}
-
-
-template<class T, unsigned N>
-inline Foam::FixedList<T, N>::FixedList(FixedList<T, N>&& list)
-{
-    // std::execution::unsequenced_policy
-    std::move(list.begin(), list.end(), v_);
 }
 
 
@@ -116,7 +100,7 @@ Foam::FixedList<T, N>::clone() const
 // * * * * * * * * * * * * * * * Member Functions  * * * * * * * * * * * * * //
 
 template<class T, unsigned N>
-inline const T*
+inline constexpr const T*
 Foam::FixedList<T, N>::cdata() const noexcept
 {
     return v_;
@@ -124,7 +108,7 @@ Foam::FixedList<T, N>::cdata() const noexcept
 
 
 template<class T, unsigned N>
-inline T*
+inline constexpr T*
 Foam::FixedList<T, N>::data() noexcept
 {
     return v_;
@@ -132,7 +116,7 @@ Foam::FixedList<T, N>::data() noexcept
 
 
 template<class T, unsigned N>
-inline const char*
+inline constexpr const char*
 Foam::FixedList<T, N>::cdata_bytes() const noexcept
 {
     return reinterpret_cast<const char*>(v_);
@@ -140,7 +124,7 @@ Foam::FixedList<T, N>::cdata_bytes() const noexcept
 
 
 template<class T, unsigned N>
-inline char*
+inline constexpr char*
 Foam::FixedList<T, N>::data_bytes() noexcept
 {
     return reinterpret_cast<char*>(v_);
@@ -155,88 +139,90 @@ inline std::streamsize Foam::FixedList<T, N>::size_bytes() noexcept
 
 
 template<class T, unsigned N>
-template<unsigned Index>
-inline T& Foam::FixedList<T, N>::get() noexcept
+template<unsigned I>
+inline constexpr T& Foam::FixedList<T, N>::get() noexcept
 {
-    static_assert(Index < N, "Address outside FixedList range");
-    return v_[Index];
+    static_assert(I < N, "Address outside FixedList range");
+    return v_[I];
 }
 
 
 template<class T, unsigned N>
-template<unsigned Index>
-inline const T& Foam::FixedList<T, N>::get() const noexcept
+template<unsigned I>
+inline constexpr const T& Foam::FixedList<T, N>::get() const noexcept
 {
-    static_assert(Index < N, "Address outside FixedList range");
-    return v_[Index];
+    static_assert(I < N, "Address outside FixedList range");
+    return v_[I];
 }
 
 
 template<class T, unsigned N>
-inline T& Foam::FixedList<T, N>::front() noexcept
-{
-    return v_[0];
-}
-
-
-template<class T, unsigned N>
-inline const T& Foam::FixedList<T, N>::front() const noexcept
+inline constexpr T& Foam::FixedList<T, N>::front() noexcept
 {
     return v_[0];
 }
 
 
 template<class T, unsigned N>
-inline T& Foam::FixedList<T, N>::back() noexcept
+inline constexpr const T& Foam::FixedList<T, N>::front() const noexcept
+{
+    return v_[0];
+}
+
+
+template<class T, unsigned N>
+inline constexpr T& Foam::FixedList<T, N>::back() noexcept
 {
     return v_[N-1];
 }
 
 
 template<class T, unsigned N>
-inline const T& Foam::FixedList<T, N>::back() const noexcept
+inline constexpr const T& Foam::FixedList<T, N>::back() const noexcept
 {
     return v_[N-1];
 }
 
 
 template<class T, unsigned N>
-inline Foam::label Foam::FixedList<T, N>::fcIndex(const label i) const noexcept
+inline constexpr Foam::label
+Foam::FixedList<T, N>::fcIndex(label i) const noexcept
 {
     return (i == N-1 ? 0 : i+1);
 }
 
 
 template<class T, unsigned N>
-inline const T& Foam::FixedList<T, N>::fcValue(const label i) const
+inline const T& Foam::FixedList<T, N>::fcValue(label i) const
 {
     return this->operator[](this->fcIndex(i));
 }
 
 
 template<class T, unsigned N>
-inline T& Foam::FixedList<T, N>::fcValue(const label i)
+inline T& Foam::FixedList<T, N>::fcValue(label i)
 {
     return this->operator[](this->fcIndex(i));
 }
 
 
 template<class T, unsigned N>
-inline Foam::label Foam::FixedList<T, N>::rcIndex(const label i) const noexcept
+inline constexpr Foam::label
+Foam::FixedList<T, N>::rcIndex(label i) const noexcept
 {
     return (i ? i-1 : N-1);
 }
 
 
 template<class T, unsigned N>
-inline const T& Foam::FixedList<T, N>::rcValue(const label i) const
+inline const T& Foam::FixedList<T, N>::rcValue(label i) const
 {
     return this->operator[](this->rcIndex(i));
 }
 
 
 template<class T, unsigned N>
-inline T& Foam::FixedList<T, N>::rcValue(const label i)
+inline T& Foam::FixedList<T, N>::rcValue(label i)
 {
     return this->operator[](this->rcIndex(i));
 }
@@ -282,18 +268,15 @@ inline void Foam::FixedList<T, N>::checkIndex(const label i) const
 template<class T, unsigned N>
 inline bool Foam::FixedList<T, N>::uniform() const
 {
-    if (empty()) return false;   // <- Compile-time disabled anyhow
+    // This convenience method is not even used for compact output
+    // notation in the writeList() method.
+    // - requires 'operator!=' to be defined for the type.
 
-    // std::all_of()
-    for (unsigned i=1; i<N; ++i)
-    {
-        if (v_[0] != v_[i])
-        {
-            return false;
-        }
-    }
-
-    return true;
+    return
+    (
+        Foam::ListPolicy::uniformity::UNIFORM
+     == Foam::ListPolicy::check_uniformity(this->v_, this->v_ + N)
+    );
 }
 
 
@@ -453,7 +436,7 @@ inline void Foam::FixedList<T, N>::operator=(Foam::zero)
 
 
 template<class T, unsigned N>
-inline void Foam::FixedList<T, N>::operator=(const FixedList<T, N>& list)
+inline void Foam::FixedList<T, N>::operator=(const FixedList& list)
 {
     if (this == &list)
     {
@@ -466,7 +449,7 @@ inline void Foam::FixedList<T, N>::operator=(const FixedList<T, N>& list)
 
 
 template<class T, unsigned N>
-inline void Foam::FixedList<T, N>::operator=(FixedList<T, N>&& list)
+inline void Foam::FixedList<T, N>::operator=(FixedList&& list)
 {
     if (this == &list)
     {

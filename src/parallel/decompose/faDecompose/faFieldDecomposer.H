@@ -6,7 +6,7 @@
      \\/     M anipulation  |
 -------------------------------------------------------------------------------
     Copyright (C) 2016-2017 Wikki Ltd
-    Copyright (C) 2021-2025 OpenCFD Ltd.
+    Copyright (C) 2021-2026 OpenCFD Ltd.
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -37,7 +37,7 @@ Author
 SourceFiles
     faFieldDecomposer.cxx
     faFieldDecomposer.txx
-    fvFieldDecomposerCache.cxx
+    faFieldDecomposerCache.cxx
 
 \*---------------------------------------------------------------------------*/
 
@@ -86,7 +86,9 @@ public:
                 (
                     const label sizeBeforeMapping,
                     const labelUList& addressingSlice,
-                    const label addressingOffset
+                    const label addressingOffset,
+                    //! Edge addressing without turning index (2512 and earlier)
+                    const bool noEdgeEncoding = false
                 );
 
 
@@ -138,7 +140,9 @@ public:
                 const labelUList& edgeOwner,
                 const labelUList& edgeNeigbour,
                 const labelUList& addressingSlice,
-                const bitSet& flip
+                const bitSet& flip,
+                //! Edge addressing without turning index (2512 and earlier)
+                const bool noEdgeEncoding = false
             );
 
 
@@ -186,7 +190,9 @@ public:
             processorEdgePatchFieldDecomposer
             (
                 label sizeBeforeMapping,
-                const labelUList& addressingSlice
+                const labelUList& addressingSlice,
+                //! Edge addressing without turning index (2512 and earlier)
+                const bool noEdgeEncoding = false
             );
 
 
@@ -241,28 +247,35 @@ private:
         const labelUList& boundaryAddressing_;
 
         //- List of patch field decomposers
-        PtrList<patchFieldDecomposer> patchFieldDecomposerPtrs_;
+        PtrList<patchFieldDecomposer> patchFieldDecomposers_;
 
+        //- Processor-patch field decomposers (area fields)
         PtrList<processorAreaPatchFieldDecomposer>
-            processorAreaPatchFieldDecomposerPtrs_;
+            processorAreaPatchFieldDecomposers_;
 
+        //- Processor-patch field decomposers (edge fields)
         PtrList<processorEdgePatchFieldDecomposer>
-            processorEdgePatchFieldDecomposerPtrs_;
+            processorEdgePatchFieldDecomposers_;
 
+        //- Processor-patch edge field flipping (as -1/+1 multipliers)
+        PtrList<scalarField> edgeSigns_;
 
-    // Private Member Functions
-
-        //- No copy construct
-        faFieldDecomposer(const faFieldDecomposer&) = delete;
-
-        //- No copy assignment
-        void operator=(const faFieldDecomposer&) = delete;
+        //- Has edgeProcAddressing without turning index (2512 and earlier)
+        bool noEdgeEncoding_;
 
 
 public:
 
     // Public Classes
     class fieldsCache;
+
+    // Generated Methods
+
+        //- No copy construct
+        faFieldDecomposer(const faFieldDecomposer&) = delete;
+
+        //- No copy assignment
+        void operator=(const faFieldDecomposer&) = delete;
 
 
     // Constructors
@@ -274,7 +287,9 @@ public:
             const faMesh& procMesh,             // Target mesh
             const labelUList& edgeAddressing,
             const labelUList& faceAddressing,
-            const labelUList& boundaryAddressing
+            const labelUList& boundaryAddressing,
+            //! Disable edge encoding (legacy)
+            const bool disableEdgeEncoding = false
         );
 
         //- Construct from components using information from the complete mesh
@@ -284,7 +299,9 @@ public:
             const faMesh& procMesh,             // Target mesh
             const labelUList& edgeAddressing,
             const labelUList& faceAddressing,
-            const labelUList& boundaryAddressing
+            const labelUList& boundaryAddressing,
+            //! Disable edge encoding (legacy)
+            const bool disableEdgeEncoding = false
         );
 
         //- Construct from components without the complete mesh
@@ -300,7 +317,9 @@ public:
             const faMesh& procMesh,             // Target mesh
             const labelUList& edgeAddressing,
             const labelUList& faceAddressing,
-            const labelUList& boundaryAddressing
+            const labelUList& boundaryAddressing,
+            //! Disable edge encoding (legacy)
+            const bool disableEdgeEncoding = false
         );
 
 
@@ -328,6 +347,16 @@ public:
             const labelUList& edgeNeigbour
         );
 
+        //- Is edge encoding disabled
+        bool noEdgeEncoding() const noexcept { return noEdgeEncoding_; }
+
+        //- Change the edge encoding flag
+        bool noEdgeEncoding(bool on) noexcept
+        {
+            bool old(noEdgeEncoding_);
+            noEdgeEncoding_ = on;
+            return old;
+        }
 
     // Mapping
 
@@ -348,7 +377,7 @@ public:
         ) const;
 
         template<class GeoField>
-        void decomposeFields(const PtrList<GeoField>& fields) const;
+        void decomposeFields(const UPtrList<GeoField>& fields) const;
 
 
     // Reading helpers

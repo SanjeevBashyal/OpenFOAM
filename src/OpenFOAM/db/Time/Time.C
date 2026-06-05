@@ -7,6 +7,7 @@
 -------------------------------------------------------------------------------
     Copyright (C) 2011-2017 OpenFOAM Foundation
     Copyright (C) 2015-2023 OpenCFD Ltd.
+    Copyright (C) 2026 Keysight Technologies
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -257,19 +258,19 @@ void Foam::Time::setControls()
         }
     }
 
-    if (Pstream::parRun())
+    // Check for consistent startTime across all ranks
+    if (UPstream::parRun())
     {
-        scalar sumStartTime = startTime_;
-        reduce(sumStartTime, sumOp<scalar>());
-        if
-        (
-            mag(Pstream::nProcs()*startTime_ - sumStartTime)
-          > Pstream::nProcs()*deltaT_/10.0
-        )
+        scalar minValue = returnReduce(startTime_, minOp<scalar>());
+
+        // Local deviation more than 10% deltaT
+        bool hasDeviation = ((startTime_ - minValue) > (deltaT_/10.0));
+
+        if (returnReduceOr(hasDeviation))
         {
             FatalIOErrorInFunction(controlDict_)
                 << "Start time is not the same for all processors" << nl
-                << "processor " << Pstream::myProcNo() << " has startTime "
+                << "processor " << UPstream::myProcNo() << " has startTime "
                 << startTime_ << exit(FatalIOError);
         }
     }
@@ -312,8 +313,7 @@ void Foam::Time::setControls()
     // 1. Based on time name
     bool checkValue = true;
 
-    string storedTimeName;
-    if (timeDict.readIfPresent("name", storedTimeName))
+    if (string storedTimeName; timeDict.readIfPresent("name", storedTimeName))
     {
         if (storedTimeName == timeName())
         {
@@ -327,10 +327,9 @@ void Foam::Time::setControls()
     //     trigger if we just change the write precision)
     if (checkValue)
     {
-        scalar storedTimeValue;
-        if (timeDict.readIfPresent("value", storedTimeValue))
+        if (scalar storedValue; timeDict.readIfPresent("value", storedValue))
         {
-            word storedTimeName(timeName(storedTimeValue));
+            const word storedTimeName(timeName(storedValue));
 
             if (storedTimeName != timeName())
             {

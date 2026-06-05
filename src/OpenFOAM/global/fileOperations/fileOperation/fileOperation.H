@@ -114,19 +114,19 @@ public:
         {
             NOTFOUND = 0,           //!< Not found
             ABSOLUTE,               //!< instance is absolute directory
-            OBJECT,                 //!< io.objectPath() exists
+            OBJECT,                 //!< IOobject::objectPath() exists
             WRITEOBJECT,            //!< write path exists
 
             // NOTE: increasing precedence (uncollated, collated, rank-collated)
 
+            //! The objectPath exists in 'processorN'
             PROCUNCOLLATED,
-                        //!< objectPath exists in 'processorN'
+            //! The objectPath exists in 'processorsNN'
             PROCBASEOBJECT = PROCUNCOLLATED + 1,
-                        //!< objectPath exists in 'processorsNN'
+            //! The objectPath exists in 'processorsNN_min-max'
             PROCOBJECT = PROCBASEOBJECT + 1,
-                        //!< objectPath exists in 'processorsNN_first-last'
 
-            PARENTOBJECT,           //!< parent of object path
+            PARENTOBJECT,           //!< IOobject::globalObjectPath() exists
             FINDINSTANCE,           //!< file found in time directory
             PROCUNCOLLATEDINSTANCE, //!< as PROCUNCOLLATED but with instance
             PROCBASEINSTANCE,       //!< as PROCBASEOBJECT but with instance
@@ -146,14 +146,11 @@ private:
 
     // Private Static Data
 
-        //- Storage of the dummy file handler (demand-driven)
-        static refPtr<fileOperation> dummyHandlerPtr_;
-
         //- Filtering of processorsDDD directories (in parallel):
-        //      - >0 : only accept processorsDDD (default)
-        //      -  0 : accept anything (e.g. when detecting nprocs from
-        //             directory naming)
-        //      - -1 : use nProcs(UPstream::worldComm)
+        //  -  0 : no filtering
+        //  - >0 : accept the specified number of processors
+        //  - -1 : uses \c UPstream::nProcs(UPstream::worldComm) [default]
+        //  .
         static int nProcsFilter_;
 
 
@@ -184,7 +181,7 @@ protected:
         const labelList ioRanks_;
 
         //- Detected processors directories
-        mutable HashTable<dirIndexList> procsDirs_;
+        mutable HashTable<dirIndexList, fileName> procsDirs_;
 
         //- File-change monitor for all registered files
         mutable std::unique_ptr<fileMonitor> monitorPtr_;
@@ -206,7 +203,7 @@ protected:
         );
 
         //- Helper: check for file (isFile) or directory (!isFile)
-        static bool isFileOrDir(const bool isFile, const fileName&);
+        static bool isFileOrDir(bool checkIsFile, const fileName&);
 
         //- Lookup name of processorsDDD using cache.
         //  \return empty fileName if not found.
@@ -392,9 +389,6 @@ public:
 
    // Factory Methods, Singleton-type Functions
 
-        //- The commonly used uncollatedFileOperation
-        static autoPtr<fileOperation> NewUncollated();
-
         //- Return the current file handler.
         //- Will create the default file handler if necessary.
         static const fileOperation& fileHandler();
@@ -443,6 +437,12 @@ public:
             autoPtr<fileOperation>&& newHandler
         );
 
+        //- Return a basic (uncollated) file handler (singleton)
+        static const fileOperation& basicHandler();
+
+        //- Return a "fresh" uncollated file handler
+        static autoPtr<fileOperation> NewUncollated();
+
 
    // Static Functions
 
@@ -460,18 +460,22 @@ public:
             return old;
         }
 
-        //- Return collated 'processorsDDD' filtering
+        //- Return current collated 'processorsDDD' filtering value
         static int nProcsFilter() noexcept
         {
             return nProcsFilter_;
         }
 
         //- Set collated 'processorsDDD' filtering (0 = off).
+        //  -  0 : no filtering
+        //  - >0 : accept the specified number of processors
+        //  - -1 : uses \c UPstream::nProcs(UPstream::worldComm) [default]
+        //  .
         //  \return the previous value
-        static int nProcsFilter(int level) noexcept
+        static int nProcsFilter(int value) noexcept
         {
             int old(nProcsFilter_);
-            nProcsFilter_ = level;
+            nProcsFilter_ = value;
             return old;
         }
 
@@ -702,7 +706,8 @@ public:
             //- Search for an object
             virtual fileName filePath
             (
-                //! also check undecomposed case
+                //! Also check undecomposed system/constant locations
+                //! (only for \c regular layout and Time::processorCase()).
                 const bool checkGlobal,
                 const IOobject&,
                 //! The wanted object typeName [optional, likely unused]
@@ -713,7 +718,8 @@ public:
             //- Search for a directory
             virtual fileName dirPath
             (
-                //! also check undecomposed case
+                //! Also check undecomposed system/constant locations
+                //! (only for \c regular layout and Time::processorCase()).
                 const bool checkGlobal,
                 const IOobject& io,
                 const bool search = true
@@ -813,7 +819,7 @@ public:
             //- Find index (or -1) of file in list of handles
             virtual label findWatch
             (
-                const labelList& watchIndices,
+                const labelUList& watchIndices,
                 const fileName&
             ) const;
 
@@ -918,7 +924,7 @@ public:
             virtual void sync();
 
             //- Generate path (like io.path) from root+casename with any
-            //  'processorXXX' replaced by procDir (usually 'processsors')
+            //- 'processorXXX' replaced by procDir (usually 'processors')
             fileName processorsCasePath
             (
                 const IOobject& io,
@@ -926,7 +932,7 @@ public:
             ) const;
 
             //- Generate path (like io.path) with provided instance and any
-            //  'processorXXX' replaced by procDir (usually 'processsors')
+            //- 'processorXXX' replaced by procDir (usually 'processors')
             fileName processorsPath
             (
                 const IOobject& io,
@@ -946,7 +952,8 @@ public:
             //    collated processors equivalence
             static label splitProcessorPath
             (
-                const fileName& objectPath,
+                //! [in] The file/directory name to parse
+                const fileName& objPath,
                 //! [out] the leading part of the path
                 fileName& path,
                 //! [out] the processor directory name
@@ -955,23 +962,29 @@ public:
                 fileName& local,
                 //! [out] any detected collated grouping
                 procRangeType& group,
-                //! [out] detected number of processors, -1 if none detected
+                //! [out] detected number of collated processors,
+                //! -1 if none detected
                 label& nProcs
             );
 
-            //- Detect processor number from '/aa/bb/processorDDD/cc'
-            static label detectProcessorPath(const fileName& objPath);
-
             //- Detect processor number from 'path/processorDDD/abc'
             //- or 'path/processorsNN/abc', 'path/processorsNN_0-10/abc'
+            //  \returns processor number or -1
             static label detectProcessorPath
             (
-                const fileName& objPath,
+                //! [in] The file/directory name to parse
+                const fileName& fName,
                 //! [out] any detected collated grouping
                 procRangeType& group,
-                //! [out] detected number of collated processors, -1 if none
+                //! [out] detected number of collated processors,
+                //! -1 if none detected
                 label* numProcs = nullptr
             );
+
+            //- Detect processor number from '/aa/bb/processorDDD/abc'.
+            //  Forwards to detectProcessorPath with ignored output parameters.
+            //  \returns processor number or -1
+            static label detectProcessorPath(const fileName& fName);
 
 
     // Rank selection/sub-selection

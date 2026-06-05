@@ -6,7 +6,7 @@
      \\/     M anipulation  |
 -------------------------------------------------------------------------------
     Copyright (C) 2011-2017 OpenFOAM Foundation
-    Copyright (C) 2023 OpenCFD Ltd.
+    Copyright (C) 2023,2026 OpenCFD Ltd.
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -62,7 +62,7 @@ Usage
     \endverbatim
 
 SourceFiles
-    fixedGradientFvPatchField.C
+    fixedGradientFvPatchField.txx
 
 \*---------------------------------------------------------------------------*/
 
@@ -85,6 +85,9 @@ class fixedGradientFvPatchField
 :
     public fvPatchField<Type>
 {
+    typedef fixedGradientFvPatchField<Type> this_bctype;
+    typedef fvPatchField<Type> parent_bctype;
+
     // Private Data
 
         Field<Type> gradient_;
@@ -127,34 +130,30 @@ public:
             IOobjectOption::readOption requireGrad = IOobjectOption::MUST_READ
         );
 
-        //- Construct by mapping the given fixedGradientFvPatchField
-        //  onto a new patch
+        //- Construct by mapping onto a new patch
         fixedGradientFvPatchField
         (
-            const fixedGradientFvPatchField<Type>&,
+            const this_bctype&,
             const fvPatch&,
             const DimensionedField<Type, volMesh>&,
             const fvPatchFieldMapper&
         );
 
-        //- Construct as copy
-        fixedGradientFvPatchField
-        (
-            const fixedGradientFvPatchField<Type>&
-        );
-
         //- Construct as copy setting internal field reference
         fixedGradientFvPatchField
         (
-            const fixedGradientFvPatchField<Type>&,
+            const this_bctype&,
             const DimensionedField<Type, volMesh>&
         );
 
-        //- Return a clone
-        virtual tmp<fvPatchField<Type>> clone() const
-        {
-            return fvPatchField<Type>::Clone(*this);
-        }
+        //- No copy without an internal field
+        [[deprecated("2026-03: soon = delete")]]
+        fixedGradientFvPatchField(const this_bctype& pfld)
+        #ifdef Foam_fvPatchField_copyConstruct
+        : this_bctype(pfld, pfld.internalField()) {}
+        #else
+        = delete;
+        #endif
 
         //- Clone with an internal field reference
         virtual tmp<fvPatchField<Type>> clone
@@ -206,6 +205,12 @@ public:
                 return gradient_;
             }
 
+            //- Retrieve patch-normal gradient [contiguous storage]
+            virtual void snGrad(UList<Type>& result) const
+            {
+                result.deepCopy(gradient_);
+            }
+
             //- Evaluate the patch field
             virtual void evaluate
             (
@@ -238,6 +243,12 @@ public:
 
         //- Write
         virtual void write(Ostream&) const;
+
+
+    // Member Operators
+
+        //- Inherit assignment
+        using parent_bctype::operator=;
 };
 
 
@@ -248,7 +259,7 @@ public:
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 #ifdef NoRepository
-    #include "fixedGradientFvPatchField.C"
+    #include "fixedGradientFvPatchField.txx"
 #endif
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

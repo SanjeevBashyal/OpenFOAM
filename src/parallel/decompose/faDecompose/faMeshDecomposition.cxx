@@ -6,7 +6,7 @@
      \\/     M anipulation  |
 -------------------------------------------------------------------------------
     Copyright (C) 2016-2017 Wikki Ltd
-    Copyright (C) 2018-2025 OpenCFD Ltd.
+    Copyright (C) 2018-2026 OpenCFD Ltd.
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -27,15 +27,18 @@ License
 \*---------------------------------------------------------------------------*/
 
 #include "faMeshDecomposition.H"
+#include "faMeshTools.H"
 #include "Time.H"
 #include "dictionary.H"
 #include "labelIOList.H"
-#include "processorFaPatch.H"
-#include "OSspecific.H"
 #include "Map.H"
-#include "SLList.H"
-#include "ListOps.H"
 #include "globalMeshData.H"
+#include "processorFaPatch.H"
+
+// * * * * * * * * * * * * * * Static Data Members * * * * * * * * * * * * * //
+
+bool Foam::faMeshDecomposition::disallowEdgeEncoding_ = false;
+
 
 // * * * * * * * * * * * * * Private Member Functions  * * * * * * * * * * * //
 
@@ -45,8 +48,6 @@ void Foam::faMeshDecomposition::distributeFaces()
 
     Info<< "\nCalculating distribution of finite-area faces ["
         << polyMesh::regionName(areaName_) << "]" << endl;
-
-    cpuTime decompositionTime;
 
     for (label proci = 0; proci < nProcs(); ++proci)
     {
@@ -65,19 +66,22 @@ void Foam::faMeshDecomposition::distributeFaces()
             (
                 polyMeshRegionName,
                 processorDb.timeName(),
-                processorDb
+                processorDb,
+                IOobjectOption::MUST_READ,
+                IOobjectOption::NO_WRITE,
+                IOobjectOption::NO_REGISTER
             )
         );
 
         IOobject ioFvAddr
         (
             "procAddressing",
-            "constant",
+            "constant",   // <- facesInstance() ?
             polyMesh::meshSubDir,
             procFvMesh,
-            IOobject::MUST_READ,
-            IOobject::NO_WRITE,
-            IOobject::NO_REGISTER
+            IOobjectOption::MUST_READ,
+            IOobjectOption::NO_WRITE,
+            IOobjectOption::NO_REGISTER
         );
 
 
@@ -88,8 +92,8 @@ void Foam::faMeshDecomposition::distributeFaces()
             labelIOList::readContents(ioFvAddr)
         );
 
-        labelHashSet faceProcAddressingHash;
-        faceProcAddressingHash.reserve(fvFaceProcAddressing.size());
+        labelHashSet fvFaceProcAddrHash;
+        fvFaceProcAddrHash.reserve(fvFaceProcAddressing.size());
 
         // If faMesh's fvPatch is a part of the global face zones, faces of that
         // patch will be present on all processors. Because of that, looping
@@ -103,33 +107,35 @@ void Foam::faMeshDecomposition::distributeFaces()
         {
             // owner (polyMesh)
             ioFvAddr.resetHeader("owner");
-            const label ownerSize = labelIOList::readContentsSize(ioFvAddr);
 
-            for (label i = 0; i < ownerSize; ++i)
+            if
+            (
+                label ownerSize = labelIOList::readContentsSize(ioFvAddr);
+                (ownerSize > 0)
+            )
             {
-                faceProcAddressingHash.insert(fvFaceProcAddressing[i]);
+                fvFaceProcAddrHash.insert
+                (
+                    fvFaceProcAddressing.slice(0, ownerSize)
+                );
             }
         }
         else
         {
-            faceProcAddressingHash.insert(fvFaceProcAddressing);
+            fvFaceProcAddrHash.insert(fvFaceProcAddressing);
         }
 
-        forAll(faceLabels(), facei)
+        forAll(faMesh::faceLabels(), facei)
         {
             // With +1 for lookup in faceMap with flip encoding
-            const label index = (faceLabels()[facei] + 1);
+            const label index = (faMesh::faceLabels()[facei] + 1);
 
-            if (faceProcAddressingHash.found(index))
+            if (fvFaceProcAddrHash.contains(index))
             {
                 faceToProc_[facei] = proci;
             }
         }
     }
-
-    Info<< "\nFinished decomposition in "
-        << decompositionTime.elapsedCpuTime()
-        << " s" << endl;
 }
 
 
@@ -148,23 +154,21 @@ Foam::faMeshDecomposition::faMeshDecomposition
     nProcs_(nProcessors),
     distributed_(false),
     hasGlobalFaceZones_(false),
+    cyclicParallel_(false),
+    noEdgeEncoding_(disallowEdgeEncoding_),
     faceToProc_(faMesh::nFaces()),
     procFaceLabels_(nProcs_),
     procMeshEdgesMap_(nProcs_),
-    procNInternalEdges_(nProcs_, Zero),
+    procNInternalEdges_(nProcs_, Foam::zero{}),
     procPatchEdgeLabels_(nProcs_),
-    procPatchPointAddressing_(nProcs_),
-    procPatchEdgeAddressing_(nProcs_),
+    procPatchEdgeLookup_(nProcs_),
+    procPointAddressing_(nProcs_),
     procEdgeAddressing_(nProcs_),
     procFaceAddressing_(nProcs_),
     procBoundaryAddressing_(nProcs_),
-    procPatchSize_(nProcs_),
-    procPatchStartIndex_(nProcs_),
-    procNeighbourProcessors_(nProcs_),
-    procProcessorPatchSize_(nProcs_),
-    procProcessorPatchStartIndex_(nProcs_),
-    globallySharedPoints_(),
-    cyclicParallel_(false)
+    procPatchRange_(nProcs_),
+    procProcessorPatchRange_(nProcs_),
+    procNeighbourProcessors_(nProcs_)
 {
     updateParameters(params);
 }
@@ -204,7 +208,7 @@ void Foam::faMeshDecomposition::updateParameters
 
 void Foam::faMeshDecomposition::decomposeMesh()
 {
-    // Decide which cell goes to which processor
+    // Decide which face goes to which processor
     distributeFaces();
 
     const word& polyMeshRegionName = faMesh::mesh().name();
@@ -212,7 +216,7 @@ void Foam::faMeshDecomposition::decomposeMesh()
     Info<< "\nDistributing faces to processors ["
         << polyMesh::regionName(areaName_) << "]" << endl;
 
-    labelList nLocalFaces(nProcs_, Zero);
+    labelList nLocalFaces(nProcs_, Foam::zero{});
 
     // Pass 1: determine local sizes, sanity check
 
@@ -270,123 +274,145 @@ void Foam::faMeshDecomposition::decomposeMesh()
             (
                 polyMeshRegionName,
                 processorDb.timeName(),
-                processorDb
+                processorDb,
+                IOobjectOption::MUST_READ,
+                IOobjectOption::NO_WRITE,
+                IOobjectOption::NO_REGISTER
             )
         );
 
-        IOobject ioAddr
+        IOobject ioFvAddr
         (
             "procAddressing",
             "constant",
             polyMesh::meshSubDir,
             procFvMesh,
-            IOobject::MUST_READ,
-            IOobject::NO_WRITE,
-            IOobject::NO_REGISTER
+            IOobjectOption::MUST_READ,
+            IOobjectOption::NO_WRITE,
+            IOobjectOption::NO_REGISTER
         );
 
 
         // pointProcAddressing (polyMesh)
-        ioAddr.resetHeader("pointProcAddressing");
+        ioFvAddr.resetHeader("pointProcAddressing");
         const labelList fvPointProcAddressing
         (
-            labelIOList::readContents(ioAddr)
+            labelIOList::readContents(ioFvAddr)
         );
 
-        Map<label> fvFaceProcAddressingHash;
+        Map<label> fvFaceProcAddrHash;
 
         {
             // faceProcAddressing (polyMesh)
-            ioAddr.resetHeader("faceProcAddressing");
+            ioFvAddr.resetHeader("faceProcAddressing");
             const labelList fvFaceProcAddressing
             (
-                labelIOList::readContents(ioAddr)
+                labelIOList::readContents(ioFvAddr)
             );
-            fvFaceProcAddressingHash = invertToMap(fvFaceProcAddressing);
+            fvFaceProcAddrHash = invertToMap(fvFaceProcAddressing);
         }
 
 
         const labelList& curProcFaceAddressing = procFaceAddressing_[procI];
-
         labelList& curFaceLabels = procFaceLabels_[procI];
 
-        curFaceLabels = labelList(curProcFaceAddressing.size(), -1);
+        curFaceLabels.resize_fill(curProcFaceAddressing.size(), -1);
 
-        forAll(curProcFaceAddressing, faceI)
+        forAll(curProcFaceAddressing, facei)
         {
-            curFaceLabels[faceI] =
-                fvFaceProcAddressingHash.find
-                (
-                    faceLabels()[curProcFaceAddressing[faceI]] + 1
-                ).val();
+            const label polyFacei
+            (
+                faMesh::faceLabels()[curProcFaceAddressing[facei]]
+            );
+            curFaceLabels[facei] = fvFaceProcAddrHash.find(polyFacei+1).val();
         }
 
-        // Create processor finite-area mesh
-        faMesh procMesh
-        (
-            areaName_,
-            procFvMesh,
-            labelList(procFaceLabels_[procI])
-        );
 
-        const uindirectPrimitivePatch& patch = this->patch();
-        const Map<label>& map = patch.meshPointMap();
+        // Serial mesh. Use the patch() primitive so that we also get
+        // the meshPointMap
+        const uindirectPrimitivePatch& basePatch = faMesh::patch();
+        const Map<label>& meshPointMap = basePatch.meshPointMap();
 
+        // Lookup of edge to edgeId
         EdgeMap<label> edgesHash;
+        edgesHash.reserve(basePatch.nEdges());
 
-        const label nIntEdges = patch.nInternalEdges();
+        const label nIntEdges = basePatch.nInternalEdges();
 
         for (label edgei = 0; edgei < nIntEdges; ++edgei)
         {
-            edgesHash.insert(patch.edges()[edgei], edgesHash.size());
+            edgesHash.insert(basePatch.edges()[edgei], edgesHash.size());
         }
 
         for (const auto& fap : faMesh::boundary())
         {
             // Also include emptyFaPatch etc
-            for (const label edgei : fap.edgeLabels())
+            for (label edgei : fap.edgeLabels())
             {
-                edgesHash.insert(patch.edges()[edgei], edgesHash.size());
+                edgesHash.insert(basePatch.edges()[edgei], edgesHash.size());
             }
         }
 
+        // Processor mesh.
+        // Only need the equivalent to faMesh::patch() at this stage
+        const uindirectPrimitivePatch procPatch
+        (
+            UIndirectList<face>(procFvMesh.faces(), curFaceLabels),
+            procFvMesh.points()
+        );
+        const auto& procMeshPoints = procPatch.meshPoints();
+        const auto& procEdges = procPatch.edges();
 
-        const uindirectPrimitivePatch& procPatch = procMesh.patch();
-        const labelList& procMeshPoints = procPatch.meshPoints();
-        const edgeList& procEdges = procPatch.edges();
-
-        labelList& curPatchPointAddressing = procPatchPointAddressing_[procI];
+        labelList& curPatchPointAddressing = procPointAddressing_[procI];
         curPatchPointAddressing.resize(procMeshPoints.size(), -1);
 
         forAll(procMeshPoints, pointi)
         {
             curPatchPointAddressing[pointi] =
-                map[fvPointProcAddressing[procMeshPoints[pointi]]];
-        }
-
-        labelList& curPatchEdgeAddressing = procPatchEdgeAddressing_[procI];
-        curPatchEdgeAddressing.resize(procEdges.size(), -1);
-
-        Map<label>& curMap = procMeshEdgesMap_[procI];
-        curMap.clear();
-        curMap.reserve(procEdges.size());
-
-        forAll(procEdges, edgeI)
-        {
-            edge curGlobalEdge(curPatchPointAddressing, procEdges[edgeI]);
-            curPatchEdgeAddressing[edgeI] = edgesHash.find(curGlobalEdge).val();
-        }
-
-        forAll(curPatchEdgeAddressing, edgeI)
-        {
-            curMap.insert(curPatchEdgeAddressing[edgeI], edgeI);
+                meshPointMap[fvPointProcAddressing[procMeshPoints[pointi]]];
         }
 
         procNInternalEdges_[procI] = procPatch.nInternalEdges();
+
+        auto& curPatchEdgeLookup = procPatchEdgeLookup_[procI];
+        curPatchEdgeLookup.resize(procEdges.size(), -1);
+
+        Map<label>& edgeRemapping = procMeshEdgesMap_[procI];
+        edgeRemapping.clear();
+        edgeRemapping.reserve(procEdges.size());
+
+        forAll(procEdges, edgei)
+        {
+            edge curGlobalEdge(curPatchPointAddressing, procEdges[edgei]);
+
+            if (auto iter = edgesHash.cfind(curGlobalEdge); iter.good())
+            {
+                // The edgeID (not edgeLabel) in serial
+                auto serialEdgei = iter.val();
+
+                // (key = serial edgeID; val = proc edgeLabel)
+                edgeRemapping.insert(serialEdgei, edgei);
+
+                // For each proc edgeLabel, the serial edgeID.
+                // No direction encoding ever!
+                curPatchEdgeLookup[edgei] = serialEdgei;
+            }
+            else
+            {
+                // Only fails if the polyMesh pointProcAddressing is corrupt
+                FatalErrorInFunction
+                    << "Failed edge lookup of " << curGlobalEdge << endl
+                    << exit(FatalError);
+            }
+        }
     }
+    // After this we now have
+    // - procPatchEdgeLookup_ : as a lookup of the local edgeLabel
+    //   (primitive patch order) to serial edgeId [no direction encoding!]
+    // - procMeshEdgesMap_ : lookup serial edgeId to local edgeLabel
 
 
-    Info << "\nDistributing edges to processors" << endl;
+    Info<< "\nDistributing edges to processors" << endl;
 
     // Loop through all internal edges and decide which processor they
     // belong to. First visit all internal edges.
@@ -394,94 +420,87 @@ void Foam::faMeshDecomposition::decomposeMesh()
     // set references to the original mesh
     const faBoundaryMesh& patches = boundary();
     const edgeList& edges = this->edges();
-    const labelList& owner = edgeOwner();
-    const labelList& neighbour = edgeNeighbour();
+    const labelUList& owner = edgeOwner();
+    const labelUList& neighbour = edgeNeighbour();
 
     // Memory management
     {
-        List<SLList<label>> procEdgeList(nProcs());
+        List<DynamicList<label>> procEdgeList(nProcs());
 
-        forAll(procEdgeList, procI)
+        // Start by transcribing internal edges ids,
+        // adding direction information
+        forAll(procEdgeList, proci)
         {
-            for(label i=0; i<procNInternalEdges_[procI]; i++)
+            const auto& curEdgeLookup = procPatchEdgeLookup_[proci];
+            auto& curProcEdges = procEdgeList[proci];
+
+            // Can directly use the primitive patch edge ids/labels
+            // for the internal edges - they are identical
+
+            curProcEdges.reserve(curEdgeLookup.size());
+            curProcEdges.push_back
+            (
+                curEdgeLookup.slice(0, procNInternalEdges_[proci])
+            );
+
+            // Imbue with direction encoding
+            for (auto& val : curProcEdges)
             {
-                procEdgeList[procI].append(procPatchEdgeAddressing_[procI][i]);
+                val += 1;  // +1 since internal edges are not flipped
             }
         }
 
 
         // Detect inter-processor boundaries
-
-        // Neighbour processor for each subdomain
-        List<SLList<label>> interProcBoundaries(nProcs());
-
-        // Edge labels belonging to each inter-processor boundary
-        List<SLList<SLList<label>>> interProcBEdges(nProcs());
-
-        List<SLList<label>> procPatchIndex(nProcs());
+        // Track processor boundaries as (neighbour rank, edgeId)
+        // lists for each subdomain
+        List
+        <
+            DynamicList<std::pair<label, DynamicList<label>>>
+        > interProcBoundaries(nProcs());
 
         forAll(neighbour, edgeI)
         {
-            if (faceToProc_[owner[edgeI]] != faceToProc_[neighbour[edgeI]])
+            const label ownProc = faceToProc_[owner[edgeI]];
+            const label neiProc = faceToProc_[neighbour[edgeI]];
+
+            if (ownProc != neiProc)
             {
                 // inter - processor patch edge found. Go through the list of
                 // inside boundaries for the owner processor and try to find
                 // this inter-processor patch.
 
+                // The edge index on edge owner vs edge neighbour side
+                const label ownEdgeIndex = (edgeI+1);
+                const label neiEdgeIndex = -(edgeI+1);
+
                 bool interProcBouFound = false;
-
-                const label ownProc = faceToProc_[owner[edgeI]];
-                const label neiProc = faceToProc_[neighbour[edgeI]];
-
-                auto curInterProcBdrsOwnIter =
-                    interProcBoundaries[ownProc].cbegin();
-
-                auto curInterProcBEdgesOwnIter =
-                    interProcBEdges[ownProc].begin();
-
-                // WARNING: Synchronous SLList iterators
 
                 for
                 (
-                    ;
-                    curInterProcBdrsOwnIter.good()
-                 && curInterProcBEdgesOwnIter.good();
-                    ++curInterProcBdrsOwnIter,
-                    ++curInterProcBEdgesOwnIter
+                    auto& [ownNbrProc, ownProcEdges]
+                  : interProcBoundaries[ownProc]
                 )
                 {
-                    if (curInterProcBdrsOwnIter() == neiProc)
+                    if (ownNbrProc == neiProc)
                     {
-                        // the inter - processor boundary exists. Add the face
+                        // Connection from edge owner -> edge neighbour
                         interProcBouFound = true;
+                        ownProcEdges.push_back(ownEdgeIndex);
 
                         bool neighbourFound = false;
 
-                        curInterProcBEdgesOwnIter().append(edgeI);
-
-                        auto curInterProcBdrsNeiIter =
-                            interProcBoundaries[neiProc].cbegin();
-
-                        auto curInterProcBEdgesNeiIter =
-                            interProcBEdges[neiProc].begin();
-
-                        // WARNING: Synchronous SLList iterators
-
                         for
                         (
-                            ;
-                            curInterProcBdrsNeiIter.good()
-                         && curInterProcBEdgesNeiIter.good();
-                            ++curInterProcBdrsNeiIter,
-                            ++curInterProcBEdgesNeiIter
+                            auto& [neiNbrProc, neiProcEdges]
+                          : interProcBoundaries[neiProc]
                         )
                         {
-                            if (curInterProcBdrsNeiIter() == ownProc)
+                            if (neiNbrProc == ownProc)
                             {
-                                // boundary found. Add the face
+                                // Connection from edge neighbour -> edge owner
                                 neighbourFound = true;
-
-                                curInterProcBEdgesNeiIter().append(edgeI);
+                                neiProcEdges.push_back(neiEdgeIndex);
                             }
 
                             if (neighbourFound) break;
@@ -489,10 +508,9 @@ void Foam::faMeshDecomposition::decomposeMesh()
 
                         if (interProcBouFound && !neighbourFound)
                         {
-                            FatalErrorIn
-                                ("faDomainDecomposition::decomposeMesh()")
-                                << "Inconsistency in inter - "
-                                << "processor boundary lists for processors "
+                            FatalErrorInFunction
+                                << "Inconsistency in inter-processor"
+                                << " boundary lists for processors "
                                 << ownProc << " and " << neiProc
                                 << abort(FatalError);
                         }
@@ -503,22 +521,22 @@ void Foam::faMeshDecomposition::decomposeMesh()
 
                 if (!interProcBouFound)
                 {
-                    // inter - processor boundaries do not exist and need to
-                    // be created
+                    // inter - processor boundaries do not exist
+                    // and need to be created
 
-                    // set the new addressing information
+                    // owner -> neighbour
+                    auto& [ownNbrProc, ownProcEdges] =
+                        interProcBoundaries[ownProc].emplace_back();
 
-                    // owner
-                    interProcBoundaries[ownProc].append(neiProc);
-                    interProcBEdges[ownProc].append(SLList<label>(edgeI));
+                    ownNbrProc = neiProc;
+                    ownProcEdges.push_back(ownEdgeIndex);
 
-                    // neighbour
-                    interProcBoundaries[neiProc].append(ownProc);
-                    interProcBEdges[neiProc]
-                        .append
-                        (
-                            SLList<label>(edgeI)
-                        );
+                    // neighbour -> owner
+                    auto& [neiNbrProc, neiProcEdges] =
+                        interProcBoundaries[neiProc].emplace_back();
+
+                    neiNbrProc = ownProc;
+                    neiProcEdges.push_back(neiEdgeIndex);
                 }
             }
         }
@@ -528,27 +546,24 @@ void Foam::faMeshDecomposition::decomposeMesh()
         // edges; for all other, add edges to the edge list and remember start
         // and size of all patches.
 
-        // for all processors, set the size of start index and patch size
-        // lists to the number of patches in the mesh
-        forAll(procPatchSize_, procI)
+        // Dimension storage for tracking non-processor patches
+        for (auto& range : procPatchRange_)
         {
-            procPatchSize_[procI].setSize(patches.size());
-            procPatchStartIndex_[procI].setSize(patches.size());
+            range.resize(patches.size());
         }
 
         forAll(patches, patchI)
         {
             const faPatch& fap = patches[patchI];
-
-            // Reset size and start index for all processors
-            forAll(procPatchSize_, procI)
-            {
-                procPatchSize_[procI][patchI] = 0;
-                procPatchStartIndex_[procI][patchI] =
-                    procEdgeList[procI].size();
-            }
-
             const label patchStart = fap.start();
+
+            // Init the start/size ranges for this patch (all procs)
+            forAll(procPatchRange_, proci)
+            {
+                procPatchRange_[proci][patchI]
+                    .reset(procEdgeList[proci].size(), 0);
+
+            }
 
 //             if (!isA<cyclicFaPatch>(patches[patchI]))
             if (true)
@@ -556,26 +571,23 @@ void Foam::faMeshDecomposition::decomposeMesh()
                 // Normal patch. Add edges to processor where the face
                 // next to the edge lives
 
-                const labelListList& eF = patch().edgeFaces();
+                const labelUList& patchEdgeLabels = fap.edgeLabels();
 
-                const label size = patches[patchI].labelList::size();
-
-                labelList patchEdgeFaces(size, -1);
-
-                for(int eI=0; eI<size; eI++)
+                forAll(patchEdgeLabels, patchEdgei)
                 {
-                    patchEdgeFaces[eI] = eF[patches[patchI][eI]][0];
-                }
+                    const label edgeLabel = patchEdgeLabels[patchEdgei];
+                    const label facei = patch().edgeOwner(edgeLabel);
+                    const label ownProc = faceToProc_[facei];
 
-                forAll(patchEdgeFaces, edgeI)
-                {
-                    const label curProc = faceToProc_[patchEdgeFaces[edgeI]];
+                    // Add to the list of edges ids
+                    procEdgeList[ownProc].push_back
+                    (
+                        // +1 : edge remains owner-side on real boundaries
+                        (patchStart + patchEdgei + 1)
+                    );
 
-                    // add the face
-                    procEdgeList[curProc].append(patchStart + edgeI);
-
-                    // increment the number of edges for this patch
-                    procPatchSize_[curProc][patchI]++;
+                    // Increment the number of edges for this patch
+                    procPatchRange_[ownProc][patchI]++;
                 }
             }
             else
@@ -587,26 +599,28 @@ void Foam::faMeshDecomposition::decomposeMesh()
                 const label cycOffset = cPatch.size()/2;
 
                 // Set reference to faceCells for both patches
-                const labelList::subList firstEdgeFaces
+                const auto firstEdgeFaces
                 (
-                    cPatch.edgeFaces(),
-                    cycOffset
+                    cPatch.edgeFaces().slice(0, cycOffset)
                 );
 
-                const labelList::subList secondEdgeFaces
+                const auto secondEdgeFaces
                 (
-                    cPatch.edgeFaces(),
-                    cycOffset,
-                    cycOffset
+                    cPatch.edgeFaces().slice(cycOffset)
                 );
+
+                const auto startPart1 = (patchStart);
+                const auto startPart2 = (patchStart + cycOffset);
 
                 forAll(firstEdgeFaces, edgeI)
                 {
-                    if
-                    (
-                        faceToProc_[firstEdgeFaces[edgeI]]
-                     != faceToProc_[secondEdgeFaces[edgeI]]
-                    )
+                    const label ownProc = faceToProc_[firstEdgeFaces[edgeI]];
+                    const label neiProc = faceToProc_[secondEdgeFaces[edgeI]];
+
+                    const label firstEdgei  = (startPart1 + edgeI);
+                    const label secondEdgei = (startPart2 + edgeI);
+
+                    if (ownProc != neiProc)
                     {
                         // This edge becomes an inter-processor boundary edge
                         // inter - processor patch edge found. Go through
@@ -618,68 +632,35 @@ void Foam::faMeshDecomposition::decomposeMesh()
 
                         bool interProcBouFound = false;
 
-                        const label ownProc =
-                            faceToProc_[firstEdgeFaces[edgeI]];
-                        const label neiProc =
-                            faceToProc_[secondEdgeFaces[edgeI]];
-
-                        auto curInterProcBdrsOwnIter =
-                            interProcBoundaries[ownProc].cbegin();
-
-                        auto curInterProcBEdgesOwnIter =
-                            interProcBEdges[ownProc].begin();
-
-                        // WARNING: Synchronous SLList iterators
+                        // The edge index on edge owner vs edge neighbour side
+                        const label ownEdgeIndex = (firstEdgei+1);
+                        const label neiEdgeIndex = -(secondEdgei+1);
 
                         for
                         (
-                            ;
-                            curInterProcBdrsOwnIter.good()
-                         && curInterProcBEdgesOwnIter.good();
-                            ++curInterProcBdrsOwnIter,
-                            ++curInterProcBEdgesOwnIter
+                            auto& [ownNbrProc, ownProcEdges]
+                          : interProcBoundaries[ownProc]
                         )
                         {
-                            if (curInterProcBdrsOwnIter() == neiProc)
+                            if (ownNbrProc == neiProc)
                             {
-                                // the inter - processor boundary exists.
-                                // Add the face
+                                // Connection from edge owner -> edge neighbour
                                 interProcBouFound = true;
+                                ownProcEdges.push_back(ownEdgeIndex);
 
                                 bool neighbourFound = false;
 
-                                curInterProcBEdgesOwnIter()
-                                    .append(patchStart + edgeI);
-
-                                auto curInterProcBdrsNeiIter
-                                   = interProcBoundaries[neiProc].cbegin();
-
-                                auto curInterProcBEdgesNeiIter =
-                                    interProcBEdges[neiProc].begin();
-
-                                // WARNING: Synchronous SLList iterators
-
                                 for
                                 (
-                                    ;
-                                    curInterProcBdrsNeiIter.good()
-                                 && curInterProcBEdgesNeiIter.good();
-                                    ++curInterProcBdrsNeiIter,
-                                    ++curInterProcBEdgesNeiIter
+                                    auto& [neiNbrProc, neiProcEdges]
+                                  : interProcBoundaries[neiProc]
                                 )
                                 {
-                                    if (curInterProcBdrsNeiIter() == ownProc)
+                                    if (neiNbrProc == ownProc)
                                     {
-                                        // boundary found. Add the face
+                                        // From edge neighbour -> edge owner
                                         neighbourFound = true;
-
-                                        curInterProcBEdgesNeiIter()
-                                           .append
-                                            (
-                                                patchStart
-                                              + cycOffset
-                                              + edgeI
-                                            );
+                                        neiProcEdges.push_back(neiEdgeIndex);
                                     }
 
                                     if (neighbourFound) break;
@@ -687,11 +668,9 @@ void Foam::faMeshDecomposition::decomposeMesh()
 
                                 if (interProcBouFound && !neighbourFound)
                                 {
-                                    FatalErrorIn
-                                    (
-                                        "faDomainDecomposition::decomposeMesh()"
-                                    )   << "Inconsistency in inter-processor "
-                                        << "boundary lists for processors "
+                                    FatalErrorInFunction
+                                        << "Inconsistency in inter-processor"
+                                        << " boundary lists for processors "
                                         << ownProc << " and " << neiProc
                                         << " in cyclic boundary matching"
                                         << abort(FatalError);
@@ -706,37 +685,30 @@ void Foam::faMeshDecomposition::decomposeMesh()
                             // inter - processor boundaries do not exist
                             // and need to be created
 
-                            // set the new addressing information
+                            // owner -> neighbour
+                            auto& [ownNbrProc, ownProcEdges] =
+                                interProcBoundaries[ownProc].emplace_back();
 
-                            // owner
-                            interProcBoundaries[ownProc].append(neiProc);
-                            interProcBEdges[ownProc]
-                                .append(SLList<label>(patchStart + edgeI));
+                            ownNbrProc = neiProc;
+                            ownProcEdges.push_back(ownEdgeIndex);
 
-                            // neighbour
-                            interProcBoundaries[neiProc].append(ownProc);
-                            interProcBEdges[neiProc]
-                               .append
-                                (
-                                    SLList<label>
-                                    (
-                                        patchStart
-                                      + cycOffset
-                                      + edgeI
-                                    )
-                                );
+                            // neighbour -> owner
+                            auto& [neiNbrProc, neiProcEdges] =
+                                interProcBoundaries[neiProc].emplace_back();
+
+                            neiNbrProc = ownProc;
+                            neiProcEdges.push_back(neiEdgeIndex);
                         }
                     }
                     else
                     {
                         // This cyclic edge remains on the processor
-                        label ownProc = faceToProc_[firstEdgeFaces[edgeI]];
 
-                        // add the edge
-                        procEdgeList[ownProc].append(patchStart + edgeI);
+                        // The first edge: +1 direction (stays on processor)
+                        procEdgeList[ownProc].push_back(firstEdgei+1);
 
                         // increment the number of edges for this patch
-                        procPatchSize_[ownProc][patchI]++;
+                        procPatchRange_[ownProc][patchI]++;
 
                         // Note: I cannot add the other side of the cyclic
                         // boundary here because this would violate the order.
@@ -749,32 +721,41 @@ void Foam::faMeshDecomposition::decomposeMesh()
                 // that remain on the processor
                 forAll(secondEdgeFaces, edgeI)
                 {
-                    if
-                    (
-                        faceToProc_[firstEdgeFaces[edgeI]]
-                     == faceToProc_[secondEdgeFaces[edgeI]]
-                    )
+                    const label ownProc = faceToProc_[firstEdgeFaces[edgeI]];
+                    const label neiProc = faceToProc_[secondEdgeFaces[edgeI]];
+
+                    //const label firstEdgei  = (startPart1 + edgeI);
+                    const label secondEdgei = (startPart2 + edgeI);
+
+                    if (ownProc == neiProc)
                     {
                         // This cyclic edge remains on the processor
-                        label ownProc = faceToProc_[firstEdgeFaces[edgeI]];
 
-                        // add the second edge
-                        procEdgeList[ownProc].append
-                            (patchStart + cycOffset + edgeI);
+                        // The second edge: +1 direction (stays on processor)
+                        procEdgeList[ownProc].push_back(secondEdgei+1);
 
                         // increment the number of edges for this patch
-                        procPatchSize_[ownProc][patchI]++;
+                        procPatchRange_[ownProc][patchI]++;
                     }
                 }
             }
         }
 
-        // Convert linked lists into normal lists
+
+        // Sort processor connections according to neighbProcNo.
+        // Not needed for functionality, but gives consistently
+        // ordered boundaries.
+
+        for (auto& procBoundaries : interProcBoundaries)
+        {
+            Foam::sort(procBoundaries);
+        }
+
         // Add inter-processor boundaries and remember start indices
         forAll(procEdgeList, procI)
         {
-            // Get internal and regular boundary processor faces
-            SLList<label>& curProcEdges = procEdgeList[procI];
+            // Get internal and regular boundary processor edges
+            const auto& curProcEdges = procEdgeList[procI];
 
             // Get reference to processor edge addressing
             labelList& curProcEdgeAddressing = procEdgeAddressing_[procI];
@@ -782,185 +763,92 @@ void Foam::faMeshDecomposition::decomposeMesh()
             labelList& curProcNeighbourProcessors =
                 procNeighbourProcessors_[procI];
 
-            labelList& curProcProcessorPatchSize =
-                procProcessorPatchSize_[procI];
+            auto& curProcProcessorPatchRange =
+                procProcessorPatchRange_[procI];
 
-            labelList& curProcProcessorPatchStartIndex =
-                procProcessorPatchStartIndex_[procI];
+            const auto& curInterProcBoundaries = interProcBoundaries[procI];
 
-            // calculate the size
-            label nEdgesOnProcessor = curProcEdges.size();
+            const auto nProcPatches = interProcBoundaries[procI].size();
 
-            for (const auto& bedges : interProcBEdges[procI])
+            // Flattened values for processor patches
+            curProcNeighbourProcessors.resize_nocopy(nProcPatches);
+            curProcProcessorPatchRange.resize_nocopy(nProcPatches);
+
+            // Processor boundaries start after internal and regular boundaries
+            label numEdges = curProcEdges.size();
+
+            for (label procPatchi = 0; procPatchi < nProcPatches; ++procPatchi)
             {
-                nEdgesOnProcessor += bedges.size();
+                const auto& [bndNbrProc, bndProcEdges] =
+                    curInterProcBoundaries[procPatchi];
+
+                const auto count = bndProcEdges.size();
+
+                curProcNeighbourProcessors[procPatchi] = bndNbrProc;
+                curProcProcessorPatchRange[procPatchi].reset(numEdges, count);
+
+                numEdges += count;
             }
 
-            curProcEdgeAddressing.setSize(nEdgesOnProcessor);
+            // Resize addressing
+            curProcEdgeAddressing.resize(numEdges);
 
-            // Fill in the list. Calculate turning index.
-            // Turning index will be -1 only for some edges on processor
-            // boundaries, i.e. the ones where the current processor ID
-            // is in the face which is a edge neighbour.
-            // Turning index is stored as the sign of the edge addressing list
+            // Fill in the list.
+            // The turning index has already been included on all inputs,
+            // so just need straight copies.
 
-            label nEdges = 0;
+            // Internal and regular boundary edges
+            numEdges = curProcEdges.size();
+            curProcEdgeAddressing.slice(0, numEdges) = curProcEdges;
 
-            // Add internal and boundary edges
-            // Remember to increment the index by one such that the
-            // turning index works properly.
-            for (const label procEdgei : curProcEdges)
-            {
-                curProcEdgeAddressing[nEdges] = procEdgei;
-//                 curProcEdgeAddressing[nEdges] = procEdgei + 1;
-                ++nEdges;
-            }
-
-            // Add inter-processor boundary edges. At the beginning of each
-            // patch, grab the patch start index and size
-
-            curProcNeighbourProcessors.setSize
-            (
-                interProcBoundaries[procI].size()
-            );
-
-            curProcProcessorPatchSize.setSize
-            (
-                interProcBoundaries[procI].size()
-            );
-
-            curProcProcessorPatchStartIndex.setSize
-            (
-                interProcBoundaries[procI].size()
-            );
-
-            label nProcPatches = 0;
-
-            auto curInterProcBdrsIter =
-                interProcBoundaries[procI].cbegin();
-
-            auto curInterProcBEdgesIter =
-                interProcBEdges[procI].cbegin();
-
+            // Processor boundaries
             for
             (
-                ;
-                curInterProcBdrsIter.good()
-             && curInterProcBEdgesIter.good();
-                ++curInterProcBdrsIter,
-                ++curInterProcBEdgesIter
+                const auto& [bndNbrProc, bndProcEdges]
+              : curInterProcBoundaries
             )
             {
-                curProcNeighbourProcessors[nProcPatches] =
-                    curInterProcBdrsIter();
+                const auto count = bndProcEdges.size();
 
-                // Get start index for processor patch
-                curProcProcessorPatchStartIndex[nProcPatches] = nEdges;
+                curProcEdgeAddressing.slice(numEdges, count) = bndProcEdges;
+                numEdges += count;
 
-                label& curSize =
-                    curProcProcessorPatchSize[nProcPatches];
-
-                curSize = 0;
-
-                // add faces for this processor boundary
-
-                for (const label edgei : *curInterProcBEdgesIter)
+                // Debug and suppress [[maybe_unused]] warning
+                if (debug & 2)
                 {
-                    // add the edges
-
-                    // Remember to increment the index by one such that the
-                    // turning index works properly.
-                    if (faceToProc_[owner[edgei]] == procI)
-                    {
-                        curProcEdgeAddressing[nEdges] = edgei;
-//                      curProcEdgeAddressing[nEdges] = edgei + 1;
-                    }
-                    else
-                    {
-                        // turning edge
-                        curProcEdgeAddressing[nEdges] = edgei;
-//                      curProcEdgeAddressing[nEdges] = -(edgei + 1);
-                    }
-
-                    // increment the size
-                    ++curSize;
-
-                    ++nEdges;
+                    Info<< "proc" << procI << "to" << bndNbrProc
+                        << " edgeLabels "; bndProcEdges.writeList(Info) << endl;
                 }
-
-                ++nProcPatches;
             }
         }
     }
 
-    Info << "\nCalculating processor boundary addressing" << endl;
-    // For every patch of processor boundary, find the index of the original
-    // patch. Mis-alignment is caused by the fact that patches with zero size
-    // are omitted. For processor patches, set index to -1.
-    // At the same time, filter the procPatchSize_ and procPatchStartIndex_
-    // lists to exclude zero-size patches
-    forAll(procPatchSize_, procI)
+    Info<< "\nCalculating boundary addressing" << endl;
+    // For every patch: the original patch index.
+    // - identity for non-processor patches (ie, globally identical)
+    // - '-1' for processor patches
+    forAll(procPatchRange_, proci)
     {
-        // Make a local copy of old lists
-        const labelList oldPatchSizes = procPatchSize_[procI];
+        const auto nNonProcessorPatches = procPatchRange_[proci].size();
+        const auto nProcPatches = procProcessorPatchRange_[proci].size();
 
-        const labelList oldPatchStarts = procPatchStartIndex_[procI];
+        auto& curBoundaryAddressing = procBoundaryAddressing_[proci];
 
-        labelList& curPatchSizes = procPatchSize_[procI];
+        curBoundaryAddressing =
+            Foam::identity(nNonProcessorPatches + nProcPatches);
 
-        labelList& curPatchStarts = procPatchStartIndex_[procI];
-
-        const labelList& curProcessorPatchSizes =
-            procProcessorPatchSize_[procI];
-
-        labelList& curBoundaryAddressing = procBoundaryAddressing_[procI];
-
-        curBoundaryAddressing.setSize
-        (
-            oldPatchSizes.size()
-          + curProcessorPatchSizes.size()
-        );
-
-        label nPatches = 0;
-
-        forAll(oldPatchSizes, patchI)
-        {
-            //- Do not suppress zero sized patches since make parallel
-            //  actions inside patches near impossible.
-            //if (oldPatchSizes[patchI] > 0)
-            {
-                curBoundaryAddressing[nPatches] = patchI;
-
-                curPatchSizes[nPatches] = oldPatchSizes[patchI];
-
-                curPatchStarts[nPatches] = oldPatchStarts[patchI];
-
-                nPatches++;
-            }
-        }
-
-        // reset to the size of live patches
-        curPatchSizes.setSize(nPatches);
-        curPatchStarts.setSize(nPatches);
-
-        forAll(curProcessorPatchSizes, procPatchI)
-        {
-            curBoundaryAddressing[nPatches] = -1;
-
-            nPatches++;
-        }
-
-        curBoundaryAddressing.setSize(nPatches);
+        // Mark processor patches
+        curBoundaryAddressing.slice(nNonProcessorPatches) = -1;
     }
 
 
     // Gather data about globally shared points
 
-    labelList globallySharedPoints_(0);
+    labelList globallySharedPoints_;
 
     // Memory management
     {
-        labelList pointsUsage(nPoints(), Zero);
+        labelList pointsUsage(nPoints(), Foam::zero{});
 
         // Globally shared points are the ones used by more than 2 processors
         // Size the list approximately and gather the points
@@ -971,38 +859,30 @@ void Foam::faMeshDecomposition::decomposeMesh()
         // processor boundaries.  When a point is used twice, it is a
         // globally shared point
 
-        for (label procI = 0; procI < nProcs(); procI++)
+        for (label proci = 0; proci < nProcs(); ++proci)
         {
-            // Get list of edge labels
-            const labelList& curEdgeLabels = procEdgeAddressing_[procI];
+            // The edgeProcAddressing (edge ids)
+            const auto& curEdgeAddr = procEdgeAddressing_[proci];
 
-            // Get start of processor faces
-            const labelList& curProcessorPatchStarts =
-                procProcessorPatchStartIndex_[procI];
-
-            const labelList& curProcessorPatchSizes =
-                procProcessorPatchSize_[procI];
+            // The start/size of processor boundaries
+            const auto& curProcessorPatchRange =
+                procProcessorPatchRange_[proci];
 
             // Reset the lookup list
             pointsUsage = 0;
 
-            forAll(curProcessorPatchStarts, patchI)
+            forAll(curProcessorPatchRange, patchI)
             {
-                const label curStart = curProcessorPatchStarts[patchI];
-                const label curEnd = curStart + curProcessorPatchSizes[patchI];
+                const auto patchEdgeIds =
+                    curEdgeAddr.slice(curProcessorPatchRange[patchI]);
 
-                for
-                (
-                    label edgeI = curStart;
-                    edgeI < curEnd;
-                    edgeI++
-                )
+                for (label edgei : patchEdgeIds)
                 {
-                    // Mark the original edge as used
-                    // Remember to decrement the index by one (turning index)
-                    const label curE = curEdgeLabels[edgeI];
+                    // Mark the original points as used
+                    // Remember to adjust for turning index
+                    const label serialEdgei = (Foam::mag(edgei)-1);
 
-                    const edge& e = edges[curE];
+                    const edge& e = edges[serialEdgei];
 
                     forAll(e, pointI)
                     {
@@ -1060,67 +940,124 @@ void Foam::faMeshDecomposition::decomposeMesh()
             labelList(procFaceLabels_[procI])
         );
 
-
+        // The serial edgeId values for the local mesh edges
         const labelList& curEdgeAddressing = procEdgeAddressing_[procI];
 
-        const labelList& curPatchStartIndex = procPatchStartIndex_[procI];
-        const labelList& curPatchSize = procPatchSize_[procI];
+        const auto& curPatchRange = procPatchRange_[procI];
+        const auto& curProcessorPatchRange = procProcessorPatchRange_[procI];
 
-        const labelList& curProcessorPatchStartIndex =
-            procProcessorPatchStartIndex_[procI];
-
-        const labelList& curProcessorPatchSize =
-            procProcessorPatchSize_[procI];
+        const label nNonProcessorPatches = curPatchRange.size();
+        const label nProcPatches = curProcessorPatchRange.size();
 
         labelListList& curPatchEdgeLabels = procPatchEdgeLabels_[procI];
-        curPatchEdgeLabels.resize
-        (
-            curPatchSize.size()
-          + curProcessorPatchSize.size()
-        );
+        curPatchEdgeLabels.resize_nocopy(nNonProcessorPatches + nProcPatches);
 
-        forAll(curPatchSize, patchI)
+        const Map<label>& edgeRemapping = procMeshEdgesMap_[procI];
+
+        for (label patchi = 0; patchi < nNonProcessorPatches; ++patchi)
         {
-            labelList& curEdgeLabels = curPatchEdgeLabels[patchI];
-            curEdgeLabels.setSize(curPatchSize[patchI], -1);
+            // [output] : edgeLabels for the patch
+            auto& curEdgeLabels = curPatchEdgeLabels[patchi];
 
-            label edgeI = 0;
+            // Patch slice of edgeProcAddressing
+            const auto edgeProcAddrSlice =
+                curEdgeAddressing.slice(curPatchRange[patchi]);
 
-            for
-            (
-                int i=curPatchStartIndex[patchI];
-                i<(curPatchStartIndex[patchI]+curPatchSize[patchI]);
-                i++
-            )
+            curEdgeLabels.resize(edgeProcAddrSlice.size(), -1);
+
+            // Transform from encoded serial edgeId to proc-local edgeLabel
+            auto iter = curEdgeLabels.begin();
+            for (label edgei : edgeProcAddrSlice)
             {
-                curEdgeLabels[edgeI] =
-                    procMeshEdgesMap_[procI][curEdgeAddressing[i]];
-                edgeI++;
+                if (auto fnd = edgeRemapping.cfind(Foam::mag(edgei)-1); fnd.good())
+                {
+                    *iter = fnd.val();
+                }
+                ++iter;
             }
         }
 
-        forAll(curProcessorPatchSize, patchI)
+        for (label procPatchi = 0; procPatchi < nProcPatches; ++procPatchi)
         {
-            labelList& curEdgeLabels  =
-                curPatchEdgeLabels[curPatchSize.size() + patchI];
-            curEdgeLabels.setSize(curProcessorPatchSize[patchI], -1);
+            // [output] : edgeLabels for the patch
+            auto& curEdgeLabels =
+                curPatchEdgeLabels[nNonProcessorPatches + procPatchi];
 
-            label edgeI = 0;
+            // Patch slice of edgeProcAddressing
+            const auto edgeProcAddrSlice =
+                curEdgeAddressing.slice(curProcessorPatchRange[procPatchi]);
 
-            for
-            (
-                int i=curProcessorPatchStartIndex[patchI];
-                i<(curProcessorPatchStartIndex[patchI]
-                +curProcessorPatchSize[patchI]);
-                i++
-            )
+            curEdgeLabels.resize(edgeProcAddrSlice.size(), -1);
+
+            // Transform from encoded serial edgeId to proc-local edgeLabel
+            auto iter = curEdgeLabels.begin();
+            for (label edgei : edgeProcAddrSlice)
             {
-                curEdgeLabels[edgeI] =
-                    procMeshEdgesMap_[procI][curEdgeAddressing[i]];
-                edgeI++;
+                if (auto fnd = edgeRemapping.cfind(Foam::mag(edgei)-1); fnd.good())
+                {
+                    *iter = fnd.val();
+                }
+                ++iter;
             }
         }
     }
+}
+
+
+void Foam::faMeshDecomposition::writeProcAddressing
+(
+    const faMesh& procMesh,
+    const labelUList& faceProcAddr,
+    const labelUList& edgeProcAddr,
+    const labelUList& pointProcAddr,
+    const labelUList& boundaryProcAddr,
+    bool withoutEdgeEncoding
+)
+{
+    // Processor-local outputs for components
+    IOobject ioAddr
+    (
+        "proc-addressing",
+        "constant",
+        faMesh::meshSubDir,
+        procMesh.thisDb(),
+        IOobjectOption::NO_READ,
+        IOobjectOption::NO_WRITE,
+        IOobjectOption::NO_REGISTER
+    );
+
+    // faceProcAddressing
+    ioAddr.resetHeader("faceProcAddressing");
+    labelIOList::writeContents(ioAddr, faceProcAddr);
+
+    // edgeProcAddressing
+    ioAddr.resetHeader("edgeProcAddressing");
+    if (withoutEdgeEncoding)
+    {
+        ioAddr.note() = "no edge encoding";
+
+        // Compat: remove any direction encoding (2512 and earlier)
+        const auto& input = edgeProcAddr;
+        labelList plainAddressing(input.size());
+
+        for (label i = 0; i < input.size(); ++i)
+        {
+            plainAddressing[i] = (Foam::mag(input[i])-1);
+        }
+        labelIOList::writeContents(ioAddr, plainAddressing);
+    }
+    else
+    {
+        labelIOList::writeContents(ioAddr, edgeProcAddr);
+    }
+
+    // pointProcAddressing
+    ioAddr.resetHeader("pointProcAddressing");
+    labelIOList::writeContents(ioAddr, pointProcAddr);
+
+    // boundaryProcAddressing
+    ioAddr.resetHeader("boundaryProcAddressing");
+    labelIOList::writeContents(ioAddr, boundaryProcAddr);
 }
 
 
@@ -1128,18 +1065,15 @@ bool Foam::faMeshDecomposition::writeDecomposition() const
 {
     const word& polyMeshRegionName = faMesh::mesh().name();
 
-    Info<< "\nConstructing processor FA meshes" << endl;
+    Info<< "\nConstructing processor finite-area meshes" << endl;
 
     // Make a lookup map for globally shared points
     Map<label> sharedPointLookup(invertToMap(globallySharedPoints_));
 
 
-    label maxProcFaces = 0;
-    label totProcFaces = 0;
-    label maxProcEdges = 0;
-    label totProcEdges = 0;
-    label maxProcPatches = 0;
-    label totProcPatches = 0;
+    label maxProcFaces = 0, totProcFaces = 0;
+    label maxProcEdges = 0, totProcEdges = 0;
+    label maxProcPatches = 0, totProcPatches = 0;
 
     // Write out the meshes
     for (label procI = 0; procI < nProcs(); procI++)
@@ -1198,29 +1132,27 @@ bool Foam::faMeshDecomposition::writeDecomposition() const
         const labelList& curBoundaryAddressing =
             procBoundaryAddressing_[procI];
 
-        const labelList& curPatchSizes = procPatchSize_[procI];
+        const auto& curPatchRange = procPatchRange_[procI];
+        const auto& curProcessorPatchRange = procProcessorPatchRange_[procI];
 
         const labelList& curNeighbourProcessors =
             procNeighbourProcessors_[procI];
 
-        const labelList& curProcessorPatchSizes =
-            procProcessorPatchSize_[procI];
+        const label nNonProcessorPatches = curPatchRange.size();
+        const label nProcPatches = curProcessorPatchRange.size();
 
         const labelListList& curPatchEdgeLabels =
             procPatchEdgeLabels_[procI];
 
         const faPatchList& meshPatches = boundary();
 
-        faPatchList procPatches
-        (
-            curPatchSizes.size() + curProcessorPatchSizes.size()
-        );
+        faPatchList procPatches(nNonProcessorPatches + nProcPatches);
 
         label nPatches = 0;
 
-        forAll(curPatchSizes, patchi)
+        for (label patchi = 0; patchi < nNonProcessorPatches; ++patchi)
         {
-            const labelList& curEdgeLabels = curPatchEdgeLabels[nPatches];
+            const auto& curEdgeLabels = curPatchEdgeLabels[nPatches];
 
             const label neiPolyPatchId =
                 fvBoundaryProcAddressing.find
@@ -1243,9 +1175,9 @@ bool Foam::faMeshDecomposition::writeDecomposition() const
             ++nPatches;
         }
 
-        forAll(curProcessorPatchSizes, procPatchI)
+        for (label procPatchi = 0; procPatchi < nProcPatches; ++procPatchi)
         {
-            const labelList& curEdgeLabels = curPatchEdgeLabels[nPatches];
+            const auto& curEdgeLabels = curPatchEdgeLabels[nPatches];
 
             procPatches.set
             (
@@ -1255,9 +1187,9 @@ bool Foam::faMeshDecomposition::writeDecomposition() const
                     curEdgeLabels,
                     nPatches,
                     procMesh.boundary(),
-                    -1,
-                    procI,
-                    curNeighbourProcessors[procPatchI]
+                    -1,     // nbrPolyPatch
+                    procI,  // myProcNo
+                    curNeighbourProcessors[procPatchi]
                 )
             );
 
@@ -1292,17 +1224,14 @@ bool Foam::faMeshDecomposition::writeDecomposition() const
         }
 
         totProcFaces += procMesh.nFaces();
-        maxProcFaces = max(maxProcFaces, procMesh.nFaces());
+        maxProcFaces = Foam::max(maxProcFaces, procMesh.nFaces());
 
         label nBoundaryEdges = 0;
-        label nProcPatches = 0;
         label nProcEdges = 0;
 
         for (const faPatch& fap : procMesh.boundary())
         {
-            const auto* ppp = isA<processorFaPatch>(fap);
-
-            if (ppp)
+            if (const auto* ppp = isA<processorFaPatch>(fap); ppp)
             {
                 const auto& procPatch = *ppp;
 
@@ -1311,7 +1240,6 @@ bool Foam::faMeshDecomposition::writeDecomposition() const
                     << procPatch.size() << nl;
 
                 nProcEdges += procPatch.size();
-                ++nProcPatches;
             }
             else
             {
@@ -1328,36 +1256,19 @@ bool Foam::faMeshDecomposition::writeDecomposition() const
 
         totProcEdges += nProcEdges;
         totProcPatches += nProcPatches;
-        maxProcEdges = max(maxProcEdges, nProcEdges);
-        maxProcPatches = max(maxProcPatches, nProcPatches);
+        maxProcEdges = Foam::max(maxProcEdges, nProcEdges);
+        maxProcPatches = Foam::max(maxProcPatches, nProcPatches);
 
         // Write the addressing information
-        IOobject ioAddr
+        writeProcAddressing
         (
-            "procAddressing",
-            "constant",
-            faMesh::meshSubDir,
-            procMesh.thisDb(),
-            IOobject::NO_READ,
-            IOobject::NO_WRITE,
-            IOobject::NO_REGISTER
+            procMesh,
+            procFaceAddressing_[procI],
+            procEdgeAddressing_[procI],
+            procPointAddressing_[procI],
+            procBoundaryAddressing_[procI],
+            noEdgeEncoding_
         );
-
-        // pointProcAddressing
-        ioAddr.rename("pointProcAddressing");
-        labelIOList::writeContents(ioAddr, procPatchPointAddressing_[procI]);
-
-        // edgeProcAddressing
-        ioAddr.rename("edgeProcAddressing");
-        labelIOList::writeContents(ioAddr, procEdgeAddressing_[procI]);
-
-        // faceProcAddressing
-        ioAddr.rename("faceProcAddressing");
-        labelIOList::writeContents(ioAddr, procFaceAddressing_[procI]);
-
-        // boundaryProcAddressing
-        ioAddr.rename("boundaryProcAddressing");
-        labelIOList::writeContents(ioAddr, procBoundaryAddressing_[procI]);
     }
 
 

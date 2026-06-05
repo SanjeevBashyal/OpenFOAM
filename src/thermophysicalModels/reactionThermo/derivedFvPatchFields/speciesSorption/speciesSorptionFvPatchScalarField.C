@@ -6,6 +6,7 @@
      \\/     M anipulation  |
 -------------------------------------------------------------------------------
     Copyright (C) 2022 OpenCFD Ltd.
+    Copyright (C) 2026 Keysight Technologies
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -145,9 +146,10 @@ Foam::speciesSorptionFvPatchScalarField::speciesSorptionFvPatchScalarField
     const DimensionedField<scalar, volMesh>& iF
 )
 :
-    zeroGradientFvPatchScalarField(p, iF),
+    parent_bctype(p, iF),
     equilibriumModel_(equilibriumModelType::LANGMUIR),
     kinematicModel_(kineticModelType::PseudoFirstOrder),
+    allowDesorption_(true),
     thicknessPtr_(nullptr),
     kabs_(1),
     kl_(0),
@@ -166,9 +168,10 @@ Foam::speciesSorptionFvPatchScalarField::speciesSorptionFvPatchScalarField
     const dictionary& dict
 )
 :
-    zeroGradientFvPatchScalarField(p, iF, dict),
+    parent_bctype(p, iF, dict),
     equilibriumModel_(equilibriumModelTypeNames.get("equilibriumModel", dict)),
     kinematicModel_(kinematicModelTypeNames.get("kinematicModel", dict)),
+    allowDesorption_(dict.getOrDefault<bool>("allowDesorption", true)),
     thicknessPtr_(PatchFunction1<scalar>::New(p.patch(), "thickness", dict)),
     kabs_(dict.getCheck<scalar>("kabs", scalarMinMax::ge(0))),
     kl_(dict.getCheck<scalar>("kl", scalarMinMax::ge(0))),
@@ -187,15 +190,16 @@ Foam::speciesSorptionFvPatchScalarField::speciesSorptionFvPatchScalarField
 
 Foam::speciesSorptionFvPatchScalarField::speciesSorptionFvPatchScalarField
 (
-    const speciesSorptionFvPatchScalarField& ptf,
+    const this_bctype& ptf,
     const fvPatch& p,
     const DimensionedField<scalar, volMesh>& iF,
     const fvPatchFieldMapper& mapper
 )
 :
-    zeroGradientFvPatchScalarField(ptf, p, iF, mapper),
+    parent_bctype(ptf, p, iF, mapper),
     equilibriumModel_(ptf.equilibriumModel_),
     kinematicModel_(ptf.kinematicModel_),
+    allowDesorption_(ptf.allowDesorption_),
     thicknessPtr_(ptf.thicknessPtr_.clone(patch().patch())),
     kabs_(ptf.kabs_),
     kl_(ptf.kl_),
@@ -209,32 +213,14 @@ Foam::speciesSorptionFvPatchScalarField::speciesSorptionFvPatchScalarField
 
 Foam::speciesSorptionFvPatchScalarField::speciesSorptionFvPatchScalarField
 (
-    const speciesSorptionFvPatchScalarField& ptf
-)
-:
-    zeroGradientFvPatchScalarField(ptf),
-    equilibriumModel_(ptf.equilibriumModel_),
-    kinematicModel_(ptf.kinematicModel_),
-    thicknessPtr_(ptf.thicknessPtr_.clone(patch().patch())),
-    kabs_(ptf.kabs_),
-    kl_(ptf.kl_),
-    max_(ptf.max_),
-    rhoS_(ptf.rhoS_),
-    pName_(ptf.pName_),
-    dfldp_(ptf.dfldp_),
-    mass_(ptf.mass_)
-{}
-
-
-Foam::speciesSorptionFvPatchScalarField::speciesSorptionFvPatchScalarField
-(
-    const speciesSorptionFvPatchScalarField& ptf,
+    const this_bctype& ptf,
     const DimensionedField<scalar, volMesh>& iF
 )
 :
-    zeroGradientFvPatchScalarField(ptf, iF),
+    parent_bctype(ptf, iF),
     equilibriumModel_(ptf.equilibriumModel_),
     kinematicModel_(ptf.kinematicModel_),
+    allowDesorption_(ptf.allowDesorption_),
     thicknessPtr_(ptf.thicknessPtr_.clone(patch().patch())),
     kabs_(ptf.kabs_),
     kl_(ptf.kl_),
@@ -253,7 +239,7 @@ void Foam::speciesSorptionFvPatchScalarField::autoMap
     const fvPatchFieldMapper& m
 )
 {
-    zeroGradientFvPatchScalarField::autoMap(m);
+    this->parent_bctype::autoMap(m);
 
     dfldp_.autoMap(m);
     mass_.autoMap(m);
@@ -271,14 +257,14 @@ void Foam::speciesSorptionFvPatchScalarField::rmap
     const labelList& addr
 )
 {
-    zeroGradientFvPatchScalarField::rmap(ptf, addr);
+    this->parent_bctype::rmap(ptf, addr);
 
-    const auto& tiptf = refCast<const speciesSorptionFvPatchScalarField>(ptf);
+    const auto& tiptf = refCast<const this_bctype>(ptf);
 
     dfldp_.rmap(tiptf.dfldp_, addr);
     mass_.rmap(tiptf.mass_, addr);
 
-    if (thicknessPtr_)
+    if (thicknessPtr_ && tiptf.thicknessPtr_)
     {
         thicknessPtr_->rmap(tiptf.thicknessPtr_(), addr);
     }
@@ -377,6 +363,11 @@ void Foam::speciesSorptionFvPatchScalarField::updateCoeffs()
             break;
     }
 
+    if (!allowDesorption_)
+    {
+        dfldp_.clamp_min(scalar(0));
+    }
+
     // mass [mol/kg]
     const scalar dt = db().time().deltaTValue();
     mass_ += dfldp_*dt;
@@ -385,7 +376,7 @@ void Foam::speciesSorptionFvPatchScalarField::updateCoeffs()
     scalarField& pMass =
         field
         (
-            "absorbedMass" + this->internalField().name(),
+            "adsorbedMass" + this->internalField().name(),
             dimensionSet(dimMoles/dimMass)
         ).boundaryFieldRef()[patch().index()];
 
@@ -399,7 +390,7 @@ void Foam::speciesSorptionFvPatchScalarField::updateCoeffs()
             << limits.min() << " - " << limits.max() << endl;
     }
 
-    zeroGradientFvPatchScalarField::updateCoeffs();
+    this->parent_bctype::updateCoeffs();
 }
 
 
@@ -423,6 +414,12 @@ void Foam::speciesSorptionFvPatchScalarField::write(Ostream& os) const
     os.writeEntry("kl", kl_);
     os.writeEntry("max", max_);
     os.writeEntry("rhoS", rhoS_);
+    os.writeEntryIfDifferent<bool>
+    (
+        "allowDesorption",
+        true,
+        allowDesorption_
+    );
 
     dfldp_.writeEntry("dfldp", os);
     mass_.writeEntry("mass", os);

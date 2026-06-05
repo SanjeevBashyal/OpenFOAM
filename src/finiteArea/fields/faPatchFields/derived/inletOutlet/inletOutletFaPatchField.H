@@ -7,6 +7,7 @@
 -------------------------------------------------------------------------------
     Copyright (C) 2016-2017 Wikki Ltd
     Copyright (C) 2019 OpenCFD Ltd.
+    Copyright (C) 2026 Keysight Technologies
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -37,7 +38,7 @@ Description
 Usage
     \table
         Property     | Description             | Required    | Default value
-        phi          | Flux field name         | no          | phi
+        phi          | Flux field name         | no          | phis
         inletValue   | Inlet value for reverse flow | yes    |
         value        | initial field value          | optional |
     \endtable
@@ -47,7 +48,7 @@ Usage
     <patchName>
     {
         type            inletOutlet;
-        phi             phi;
+        phi             phis;
         inletValue      uniform 0;
         value           uniform 0;
     }
@@ -67,7 +68,7 @@ See also
     Foam::outletInletFaPatchField
 
 SourceFiles
-    inletOutletFaPatchField.C
+    inletOutletFaPatchField.txx
 
 \*---------------------------------------------------------------------------*/
 
@@ -90,6 +91,9 @@ class inletOutletFaPatchField
 :
     public mixedFaPatchField<Type>
 {
+    typedef inletOutletFaPatchField<Type> this_bctype;
+    typedef mixedFaPatchField<Type> parent_bctype;
+
 protected:
 
     // Protected Data
@@ -121,33 +125,24 @@ public:
             const dictionary&
         );
 
-        //- Construct by mapping given inletOutletFaPatchField onto a new patch
+        //- Construct by mapping onto a new patch
         inletOutletFaPatchField
         (
-            const inletOutletFaPatchField<Type>&,
+            const this_bctype&,
             const faPatch&,
             const DimensionedField<Type, areaMesh>&,
             const faPatchFieldMapper&
         );
 
-        //- Construct as copy
-        inletOutletFaPatchField
-        (
-            const inletOutletFaPatchField<Type>&
-        );
-
         //- Construct as copy setting internal field reference
         inletOutletFaPatchField
         (
-            const inletOutletFaPatchField<Type>&,
+            const this_bctype&,
             const DimensionedField<Type, areaMesh>&
         );
 
-        //- Return clone
-        virtual tmp<faPatchField<Type>> clone() const
-        {
-            return faPatchField<Type>::Clone(*this);
-        }
+        //- No copy without an internal field
+        inletOutletFaPatchField(const this_bctype&) = delete;
 
         //- Clone with an internal field reference
         virtual tmp<faPatchField<Type>> clone
@@ -170,6 +165,12 @@ public:
 
         //- Write includes "value" entry
         virtual void write(Ostream&) const;
+
+
+    // Member Operators
+
+        //- Inherit assignment
+        using parent_bctype::operator=;
 };
 
 
@@ -180,7 +181,7 @@ public:
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 #ifdef NoRepository
-    #include "inletOutletFaPatchField.C"
+    #include "inletOutletFaPatchField.txx"
 #endif
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //

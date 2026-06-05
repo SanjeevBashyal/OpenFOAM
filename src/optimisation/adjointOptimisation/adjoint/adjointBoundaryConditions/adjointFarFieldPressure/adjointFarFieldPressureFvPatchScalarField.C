@@ -43,7 +43,7 @@ adjointFarFieldPressureFvPatchScalarField
     const DimensionedField<scalar, volMesh>& iF
 )
 :
-    fixedValueFvPatchScalarField(p, iF),
+    parent_bctype(p, iF),
     adjointScalarBoundaryCondition(p, iF, word::null)
 {}
 
@@ -51,13 +51,13 @@ adjointFarFieldPressureFvPatchScalarField
 Foam::adjointFarFieldPressureFvPatchScalarField::
 adjointFarFieldPressureFvPatchScalarField
 (
-    const adjointFarFieldPressureFvPatchScalarField& ptf,
+    const this_bctype& ptf,
     const fvPatch& p,
     const DimensionedField<scalar, volMesh>& iF,
     const fvPatchFieldMapper& mapper
 )
 :
-    fixedValueFvPatchScalarField(ptf, p, iF, mapper),
+    parent_bctype(ptf, p, iF, mapper),
     adjointScalarBoundaryCondition(p, iF, ptf.adjointSolverName_)
 {}
 
@@ -70,7 +70,7 @@ adjointFarFieldPressureFvPatchScalarField
     const dictionary& dict
 )
 :
-    fixedValueFvPatchScalarField(p, iF),
+    parent_bctype(p, iF),
     adjointScalarBoundaryCondition(p, iF, dict.get<word>("solverName"))
 {
     this->readValueEntry(dict, IOobjectOption::MUST_READ);
@@ -80,11 +80,11 @@ adjointFarFieldPressureFvPatchScalarField
 Foam::adjointFarFieldPressureFvPatchScalarField::
 adjointFarFieldPressureFvPatchScalarField
 (
-    const adjointFarFieldPressureFvPatchScalarField& tppsf,
+    const this_bctype& tppsf,
     const DimensionedField<scalar, volMesh>& iF
 )
 :
-    fixedValueFvPatchScalarField(tppsf, iF),
+    parent_bctype(tppsf, iF),
     adjointScalarBoundaryCondition(tppsf)
 {}
 
@@ -160,7 +160,7 @@ void Foam::adjointFarFieldPressureFvPatchScalarField::updateCoeffs()
         )
     );
 
-    fixedValueFvPatchScalarField::updateCoeffs();
+    this->parent_bctype::updateCoeffs();
 }
 
 
@@ -175,6 +175,20 @@ Foam::adjointFarFieldPressureFvPatchScalarField::snGrad() const
         (
             pos(phip)*patch().deltaCoeffs()*(*this - patchInternalField())
         )
+    );
+}
+
+
+void Foam::adjointFarFieldPressureFvPatchScalarField::snGrad
+(
+    UList<scalar>& result
+) const
+{
+    const fvsPatchField<scalar>& phip = boundaryContrPtr_->phib();
+
+    result.deepCopy
+    (
+        pos(phip)*patch().deltaCoeffs()*(this->patchInternalField() - (*this))
     );
 }
 
@@ -396,7 +410,7 @@ void Foam::adjointFarFieldPressureFvPatchScalarField::operator/=
 
 void Foam::adjointFarFieldPressureFvPatchScalarField::operator=
 (
-    const scalar t
+    const scalar& t
 )
 {
     const fvsPatchField<scalar>& phip = boundaryContrPtr_->phib();
@@ -408,7 +422,7 @@ void Foam::adjointFarFieldPressureFvPatchScalarField::operator=
 
 void Foam::adjointFarFieldPressureFvPatchScalarField::operator+=
 (
-    const scalar t
+    const scalar& t
 )
 {
     const fvsPatchField<scalar>& phip = boundaryContrPtr_->phib();
@@ -420,7 +434,7 @@ void Foam::adjointFarFieldPressureFvPatchScalarField::operator+=
 
 void Foam::adjointFarFieldPressureFvPatchScalarField::operator-=
 (
-    const scalar t
+    const scalar& t
 )
 {
     const fvsPatchField<scalar>& phip = boundaryContrPtr_->phib();

@@ -6,7 +6,7 @@
      \\/     M anipulation  |
 -------------------------------------------------------------------------------
     Copyright (C) 2011-2016 OpenFOAM Foundation
-    Copyright (C) 2017-2025 OpenCFD Ltd.
+    Copyright (C) 2017-2026 OpenCFD Ltd.
 -------------------------------------------------------------------------------
 License
     This file is part of OpenFOAM.
@@ -31,9 +31,9 @@ Description
     A 1D vector of objects of type \<T\> with a fixed length \<N\>.
 
 SourceFiles
-    FixedList.C
+    FixedList.txx
     FixedListI.H
-    FixedListIO.C
+    FixedListIO.txx
 
 \*---------------------------------------------------------------------------*/
 
@@ -50,7 +50,10 @@ SourceFiles
 #include "ListPolicy.H"  // Also includes "contiguous"
 #include "autoPtr.H"
 
+#include <cstddef>
 #include <limits>
+#include <tuple>
+#include <utility>
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
@@ -144,23 +147,25 @@ public:
         }
 
 
-    // Constructors
+    // Generated Methods
 
         //- Default construct
         FixedList() = default;
+
+        //- Copy construct
+        FixedList(const FixedList&) = default;
+
+        //- Move construct
+        FixedList(FixedList&&) = default;
+
+
+    // Constructors
 
         //- Construct and initialize all entries to given value
         inline explicit FixedList(const T& val);
 
         //- Construct and initialize all entries to zero
         inline explicit FixedList(Foam::zero);
-
-        //- Copy construct
-        inline FixedList(const FixedList<T, N>& list);
-
-        //- Move construct by using move assignment for the individual
-        //- list elements
-        inline FixedList(FixedList<T, N>&& list);
 
         //- Construct from an initializer list. Runtime size check
         inline FixedList(std::initializer_list<T> list);
@@ -195,20 +200,20 @@ public:
     // Access
 
         //- Return pointer to the underlying array serving as data storage.
-        inline const T* cdata() const noexcept;
+        inline constexpr const T* cdata() const noexcept;
 
         //- Return pointer to the underlying array serving as data storage.
-        inline T* data() noexcept;
+        inline constexpr T* data() noexcept;
 
         //- Return pointer to the underlying array serving as data storage,
         //  reinterpreted as byte data
         //  \note Only meaningful for contiguous data
-        inline const char* cdata_bytes() const noexcept;
+        inline constexpr const char* cdata_bytes() const noexcept;
 
         //- Return pointer to the underlying array serving as data storage,
         //  reinterpreted as byte data
         //  \note Only meaningful for contiguous data
-        inline char* data_bytes() noexcept;
+        inline constexpr char* data_bytes() noexcept;
 
         //- Number of contiguous bytes for the list data,
         //  \note Only meaningful for contiguous data
@@ -219,44 +224,44 @@ public:
         static std::streamsize byteSize();
 
         //- Element access using compile-time indexing
-        template<unsigned Index>
-        inline T& get() noexcept;
+        template<unsigned I>
+        inline constexpr T& get() noexcept;
 
         //- Element access using compile-time indexing
-        template<unsigned Index>
-        inline const T& get() const noexcept;
+        template<unsigned I>
+        inline constexpr const T& get() const noexcept;
 
         //- Access first element of the list, position [0]
-        inline T& front() noexcept;
+        inline constexpr T& front() noexcept;
 
         //- Access first element of the list, position [0]
-        inline const T& front() const noexcept;
+        inline constexpr const T& front() const noexcept;
 
         //- Access last element of the list, position [N-1]
-        inline T& back() noexcept;
+        inline constexpr T& back() noexcept;
 
         //- Access last element of the list, position [N-1]
-        inline const T& back() const noexcept;
+        inline constexpr const T& back() const noexcept;
 
         //- Return the forward circular index, i.e. next index
         //- which returns to the first at the end of the list
-        inline label fcIndex(const label i) const noexcept;
+        inline constexpr label fcIndex(label i) const noexcept;
 
         //- Return forward circular value (ie, next value in the list)
-        inline const T& fcValue(const label i) const;
+        inline const T& fcValue(label i) const;
 
         //- Return forward circular value (ie, next value in the list)
-        inline T& fcValue(const label i);
+        inline T& fcValue(label i);
 
         //- Return the reverse circular index, i.e. previous index
         //- which returns to the last at the beginning of the list
-        inline label rcIndex(const label i) const noexcept;
+        inline constexpr label rcIndex(label i) const noexcept;
 
         //- Return reverse circular value (ie, previous value in the list)
-        inline const T& rcValue(const label i) const;
+        inline const T& rcValue(label i) const;
 
         //- Return reverse circular value (ie, previous value in the list)
-        inline T& rcValue(const label i);
+        inline T& rcValue(label i);
 
 
     // Check
@@ -366,10 +371,10 @@ public:
         inline void operator=(Foam::zero);
 
         //- Copy assignment
-        inline void operator=(const FixedList<T, N>& list);
+        inline void operator=(const FixedList& list);
 
         //- Move assignment
-        inline void operator=(FixedList<T, N>&& list);
+        inline void operator=(FixedList&& list);
 
 
     // Random access iterator (non-const)
@@ -453,22 +458,34 @@ public:
         //- Equality operation on FixedLists of the same type.
         //  Returns true when the FixedLists are element-wise equal
         //  (using FixedList::value_type::operator==). Takes linear time
-        bool operator==(const FixedList<T, N>& list) const;
+        bool operator==(const FixedList& other) const;
+
+        //- Compare two FixedLists lexicographically. Takes linear time
+        bool operator<(const FixedList& other) const;
 
         //- The opposite of the equality operation. Takes linear time
-        bool operator!=(const FixedList<T, N>& list) const;
-
-        //- Compare two FixedLists lexicographically. Takes linear time
-        bool operator<(const FixedList<T, N>& list) const;
-
-        //- Compare two FixedLists lexicographically. Takes linear time
-        bool operator>(const FixedList<T, N>& list) const;
+        bool operator!=(const FixedList& other) const
+        {
+            return !(*this == other);
+        }
 
         //- Return true if !(a > b). Takes linear time
-        bool operator<=(const FixedList<T, N>& list) const;
+        bool operator<=(const FixedList& other) const
+        {
+            return !(other < *this);
+        }
+
+        //- Compare two FixedLists lexicographically. Takes linear time
+        bool operator>(const FixedList& other) const
+        {
+            return (other < *this);
+        }
 
         //- Return true if !(a < b). Takes linear time
-        bool operator>=(const FixedList<T, N>& list) const;
+        bool operator>=(const FixedList& other) const
+        {
+            return !(*this < other);
+        }
 
 
     // Reading/writing
@@ -578,6 +595,11 @@ struct is_contiguous_scalar<FixedList<T, N>> : is_contiguous_scalar<T> {};
 template<class T, unsigned N>
 struct Hash<FixedList<T, N>> : FixedList<T, N>::hasher {};
 
+//- Test if FixedList is the base class
+template<class T>
+inline constexpr bool is_fixedlist_v
+    = stdFoam::is_template_nttp_base_of_v<Foam::FixedList, T>;
+
 
 // * * * * * * * * * * * * * * * IOstream Operators  * * * * * * * * * * * * //
 
@@ -615,18 +637,77 @@ inline void Swap(FixedList<T, N>& a, FixedList<T, N>& b)
     a.swap(b);
 }
 
+
+// * * * * * * * * * * * * * * * ADL Lookups * * * * * * * * * * * * * * * * //
+
+template<std::size_t I, class T, unsigned N>
+constexpr T& get(FixedList<T, N>& list) noexcept
+{
+    static_assert(I < N, "FixedList index out-of-range");
+    return *(list.data() + I);
+}
+
+template<std::size_t I, class T, unsigned N>
+constexpr const T& get(const FixedList<T, N>& list) noexcept
+{
+    static_assert(I < N, "FixedList index out-of-range");
+    return *(list.cdata() + I);
+}
+
+template<std::size_t I, class T, unsigned N>
+constexpr T&& get(FixedList<T, N>&& list) noexcept
+{
+    static_assert(I < N, "FixedList index out-of-range");
+    return std::move(*(list.data() + I));
+}
+
+template<std::size_t I, class T, unsigned N>
+constexpr const T&& get(const FixedList<T, N>&& list) noexcept
+{
+    static_assert(I < N, "FixedList index out-of-range");
+    return std::move(*(list.cdata() + I));
+}
+
 } // End namespace Foam
+
+
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+// Specializations (structured binding)
+namespace std
+{
+
+//- The tuple_size of FixedList is (N)
+template<class T, unsigned N>
+struct tuple_size<Foam::FixedList<T, N>>
+: std::integral_constant<std::size_t, N> {};
+
+//- Identical type for all elements of FixedList
+template<std::size_t I, class T, unsigned N>
+struct tuple_element<I, Foam::FixedList<T, N>> { using type = T; };
+
+} // End namespace std
 
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 #include "FixedListI.H"
 
+// * * * * * * * * * * * * * * * Implementations * * * * * * * * * * * * * * //
+
+// FUTURE?
+// template<class T, unsigned N>
+// constexpr Foam::UList<T>::UList(const FixedList<T>& list) noexcept
+// :
+//     UList<T>(const_cast<T*>(list.cdata()), list.size())
+// {}
+
+
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
 
 #ifdef NoRepository
-    #include "FixedList.C"
-    #include "FixedListIO.C"
+    #include "FixedList.txx"
+    #include "FixedListIO.txx"
 #endif
 
 // * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
