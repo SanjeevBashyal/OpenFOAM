@@ -2973,6 +2973,11 @@ Foam::autoPtr<Foam::mapDistributePolyMesh> Foam::fvMeshDistribute::distribute
         Pout<< nl << endl;
     }
 
+    if (mesh_.moving())
+    {
+        mesh_.initV0FromV();
+    }
+
     // Collect all maps and return
     return autoPtr<mapDistributePolyMesh>::New
     (

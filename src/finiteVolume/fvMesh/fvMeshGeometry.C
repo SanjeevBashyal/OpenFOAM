@@ -209,11 +209,35 @@ const Foam::volScalarField::Internal& Foam::fvMesh::V0() const
 {
     if (!V0Ptr_)
     {
-        WarningInFunction
-            << "V0 is not available. Initialising it from current cell "
-            << "volumes V. This can happen after topology-only updates "
-            << "when the mesh is marked as moving."
-            << endl;
+        FatalErrorInFunction
+            << "V0 is not available"
+            << abort(FatalError);
+    }
+
+    return *V0Ptr_;
+}
+
+
+Foam::volScalarField::Internal& Foam::fvMesh::setV0()
+{
+    if (!V0Ptr_)
+    {
+        FatalErrorInFunction
+            << "V0 is not available"
+            << abort(FatalError);
+    }
+
+    return *V0Ptr_;
+}
+
+
+void Foam::fvMesh::initV0FromV()
+{
+    if (!V0Ptr_)
+    {
+        DebugInFunction
+            << "Initialising V0 from current cell volumes V after "
+            << "redistribution" << endl;
 
         V0Ptr_ = std::make_unique<DimensionedField<scalar, volMesh>>
         (
@@ -226,18 +250,7 @@ const Foam::volScalarField::Internal& Foam::fvMesh::V0() const
             ),
             V()
         );
-
     }
-
-    return *V0Ptr_;
-}
-
-
-Foam::volScalarField::Internal& Foam::fvMesh::setV0()
-{
-    (void)V0();
-
-    return *V0Ptr_;
 }
 
 
