@@ -1,0 +1,11 @@
+particle/particle.C
+wall/wall.C
+contact/gjkContact.C
+contact/contactForce.C
+timeRegistry/timeRegistry.C
+spaceRegistry/spaceRegistry.C
+
+particlesGenerator/particlesGenerator.C
+packer/packer.C
+
+LIB = $(FOAM_LIBBIN)/libdem

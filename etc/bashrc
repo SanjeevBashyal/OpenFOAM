@@ -80,7 +80,7 @@ export WM_LABEL_SIZE=32
 
 # [WM_COMPILE_OPTION] - Optimised(default), debug, profiling, other:
 # = Opt | Dbg | Debug | Prof
-export WM_COMPILE_OPTION=Opt
+export WM_COMPILE_OPTION=Debug
 
 # [WM_COMPILE_CONTROL] - additional control for compilation/linking
 #   +gold   : use gold linker
